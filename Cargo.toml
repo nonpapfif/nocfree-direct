@@ -12,7 +12,6 @@ layout-iso = []
 layout-jis = []
 layout-kr = []
 backlight-perceptual = []
-ble-host-wake-diagnostic = []
 
 [dependencies]
 embedded-hal-async = "1"
@@ -62,8 +61,8 @@ overflow-checks = false
 panic = "abort"
 
 [[bin]]
-name = "central"
-path = "src/bin/central.rs"
+name = "left"
+path = "src/bin/left.rs"
 test = false
 bench = false
 

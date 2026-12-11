@@ -1,7 +1,7 @@
 use nrf_softdevice::Softdevice;
 use nrf_softdevice::ble::gatt_server::builder::ServiceBuilder;
 use nrf_softdevice::ble::gatt_server::characteristic::{Attribute, Metadata, Properties};
-use nrf_softdevice::ble::gatt_server::{self, RegisterError};
+use nrf_softdevice::ble::gatt_server::{self, RegisterError, WriteOp};
 use nrf_softdevice::ble::{Connection, SecurityMode, Uuid};
 
 use crate::dongle_protocol::{REPORT_BYTES, SERVICE_UUID_LE};
@@ -40,6 +40,43 @@ impl DongleService {
 
     pub fn notifications_enabled(&self, handle: u16, data: &[u8]) -> bool {
         handle == self.report_cccd && data == [1, 0]
+    }
+}
+
+pub struct DongleServer {
+    pub dongle: DongleService,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DongleServerEvent {
+    Subscribed,
+    Other,
+}
+
+impl DongleServer {
+    pub fn new(softdevice: &mut Softdevice) -> Result<Self, RegisterError> {
+        Ok(Self {
+            dongle: DongleService::new(softdevice)?,
+        })
+    }
+}
+
+impl gatt_server::Server for DongleServer {
+    type Event = DongleServerEvent;
+
+    fn on_write(
+        &self,
+        _connection: &Connection,
+        handle: u16,
+        _operation: WriteOp,
+        _offset: usize,
+        data: &[u8],
+    ) -> Option<Self::Event> {
+        Some(if self.dongle.notifications_enabled(handle, data) {
+            DongleServerEvent::Subscribed
+        } else {
+            DongleServerEvent::Other
+        })
     }
 }
 

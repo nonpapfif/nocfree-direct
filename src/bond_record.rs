@@ -1,17 +1,13 @@
-pub const PROFILE_COUNT: usize = 3;
-pub const SPLIT_BOND_SLOT: u8 = PROFILE_COUNT as u8;
-pub const DONGLE_BOND_SLOT: u8 = SPLIT_BOND_SLOT + 1;
 pub const SYS_ATTR_CAPACITY: usize = 62;
 pub const RECORD_BYTES: usize = 128;
 pub const STORAGE_START: u32 = 0x65000;
 pub const STORAGE_END: u32 = 0x6d000;
 pub const PAGE_SIZE: u32 = 0x1000;
-pub const SETTINGS_PAGE: u8 = 5;
-pub const SPLIT_PAGE: u8 = 6;
-pub const DONGLE_PAGE: u8 = 4;
+pub const FIRST_BOND_PAGE: u8 = 4;
+pub const MAX_BOND_SLOTS: usize = 2;
+const SLOT_TAG: u8 = 0x10;
 
 const BOND_MAGIC: [u8; 4] = *b"NFB1";
-const SETTINGS_MAGIC: [u8; 4] = *b"NFS1";
 const VERSION: u8 = 1;
 const CRC_OFFSET: usize = 120;
 
@@ -28,13 +24,17 @@ pub struct BondRecord {
     pub sys_attrs: [u8; SYS_ATTR_CAPACITY],
 }
 
-pub fn encode_bond(profile: u8, record: &BondRecord) -> [u8; RECORD_BYTES] {
-    assert!(profile <= DONGLE_BOND_SLOT);
+pub const fn bond_page(slot: usize) -> u8 {
+    FIRST_BOND_PAGE + slot as u8
+}
+
+pub fn encode_bond(slot: usize, record: &BondRecord) -> [u8; RECORD_BYTES] {
+    assert!(slot < MAX_BOND_SLOTS);
     assert!((record.sys_attr_len as usize) <= SYS_ATTR_CAPACITY);
     let mut bytes = [0xff; RECORD_BYTES];
     bytes[0..4].copy_from_slice(&BOND_MAGIC);
     bytes[4] = VERSION;
-    bytes[5] = profile;
+    bytes[5] = SLOT_TAG + slot as u8;
     bytes[6] = record.sys_attr_len;
     bytes[8..10].copy_from_slice(&record.master_ediv.to_le_bytes());
     bytes[10..18].copy_from_slice(&record.master_rand);
@@ -49,10 +49,10 @@ pub fn encode_bond(profile: u8, record: &BondRecord) -> [u8; RECORD_BYTES] {
     bytes
 }
 
-pub fn decode_bond(profile: u8, bytes: &[u8; RECORD_BYTES]) -> Option<BondRecord> {
+pub fn decode_bond(slot: usize, bytes: &[u8; RECORD_BYTES]) -> Option<BondRecord> {
     if bytes[0..4] != BOND_MAGIC
         || bytes[4] != VERSION
-        || bytes[5] != profile
+        || bytes[5] != SLOT_TAG + slot as u8
         || bytes[6] as usize > SYS_ATTR_CAPACITY
     {
         return None;
@@ -73,25 +73,6 @@ pub fn decode_bond(profile: u8, bytes: &[u8; RECORD_BYTES]) -> Option<BondRecord
         sys_attr_len: bytes[6],
         sys_attrs: bytes[58..120].try_into().ok()?,
     })
-}
-
-pub fn encode_selected_profile(profile: u8) -> [u8; RECORD_BYTES] {
-    assert!((profile as usize) < PROFILE_COUNT);
-    let mut bytes = [0xff; RECORD_BYTES];
-    bytes[0..4].copy_from_slice(&SETTINGS_MAGIC);
-    bytes[4] = VERSION;
-    bytes[5] = profile;
-    let crc = crc32(&bytes[..8]);
-    bytes[8..12].copy_from_slice(&crc.to_le_bytes());
-    bytes
-}
-
-pub fn decode_selected_profile(bytes: &[u8; RECORD_BYTES]) -> Option<u8> {
-    if bytes[0..4] != SETTINGS_MAGIC || bytes[4] != VERSION || bytes[5] as usize >= PROFILE_COUNT {
-        return None;
-    }
-    let stored_crc = u32::from_le_bytes(bytes[8..12].try_into().ok()?);
-    (stored_crc == crc32(&bytes[..8])).then_some(bytes[5])
 }
 
 fn crc32(bytes: &[u8]) -> u32 {
@@ -125,43 +106,26 @@ mod tests {
     }
 
     #[test]
-    fn bond_record_round_trips() {
+    fn bond_record_round_trips_per_slot() {
         let record = sample();
-        assert_eq!(decode_bond(3, &encode_bond(3, &record)), Some(record));
-        assert_eq!(
-            decode_bond(SPLIT_BOND_SLOT, &encode_bond(SPLIT_BOND_SLOT, &record)),
-            Some(record)
-        );
-        assert_eq!(
-            decode_bond(DONGLE_BOND_SLOT, &encode_bond(DONGLE_BOND_SLOT, &record)),
-            Some(record)
-        );
+        for slot in 0..MAX_BOND_SLOTS {
+            assert_eq!(decode_bond(slot, &encode_bond(slot, &record)), Some(record));
+        }
     }
 
     #[test]
-    fn wrong_profile_and_corruption_are_rejected() {
-        let mut encoded = encode_bond(2, &sample());
-        assert_eq!(decode_bond(1, &encoded), None);
+    fn wrong_slot_and_corruption_are_rejected() {
+        let mut encoded = encode_bond(1, &sample());
+        assert_eq!(decode_bond(0, &encoded), None);
         encoded[40] ^= 1;
-        assert_eq!(decode_bond(2, &encoded), None);
-        assert_eq!(decode_bond(2, &[0xff; RECORD_BYTES]), None);
-    }
-
-    #[test]
-    fn selected_profile_round_trips_and_checks_crc() {
-        let mut encoded = encode_selected_profile(2);
-        assert_eq!(decode_selected_profile(&encoded), Some(2));
-        encoded[5] = 1;
-        assert_eq!(decode_selected_profile(&encoded), None);
+        assert_eq!(decode_bond(1, &encoded), None);
+        assert_eq!(decode_bond(1, &[0xff; RECORD_BYTES]), None);
     }
 
     #[test]
     fn bond_pages_stay_below_factory_flash() {
-        assert_eq!(PROFILE_COUNT, 3);
-        assert_eq!(STORAGE_START + SETTINGS_PAGE as u32 * PAGE_SIZE, 0x6a000);
-        assert_eq!(STORAGE_START + SPLIT_PAGE as u32 * PAGE_SIZE, 0x6b000);
-        assert_eq!(STORAGE_START + DONGLE_PAGE as u32 * PAGE_SIZE, 0x69000);
-        assert_eq!(STORAGE_START + (SPLIT_PAGE as u32 + 1) * PAGE_SIZE, 0x6c000);
-        assert!(STORAGE_START + (SPLIT_PAGE as u32 + 1) * PAGE_SIZE < STORAGE_END);
+        assert_eq!(STORAGE_START + bond_page(0) as u32 * PAGE_SIZE, 0x69000);
+        assert_eq!(STORAGE_START + bond_page(1) as u32 * PAGE_SIZE, 0x6a000);
+        assert!(STORAGE_START + (bond_page(1) as u32 + 1) * PAGE_SIZE <= STORAGE_END);
     }
 }

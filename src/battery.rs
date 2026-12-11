@@ -1,3 +1,4 @@
+pub const SAMPLE_INTERVAL_SECS: u64 = 60;
 pub const BATTERY_EMPTY_MV: u16 = 2_310;
 pub const BATTERY_FULL_MV: u16 = 3_300;
 
@@ -47,6 +48,26 @@ impl VoltageFilter {
     }
 }
 
+pub struct SampleDeadline(u64);
+
+impl SampleDeadline {
+    pub fn new(now: u64) -> Self {
+        Self(now + SAMPLE_INTERVAL_SECS)
+    }
+
+    pub fn due(&self, now: u64) -> bool {
+        now >= self.0
+    }
+
+    pub fn next(&self) -> u64 {
+        self.0
+    }
+
+    pub fn completed(&mut self, now: u64) {
+        self.0 = now + SAMPLE_INTERVAL_SECS;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -76,5 +97,14 @@ mod tests {
         assert_eq!(filter.update(3_000), 3_000);
         assert_eq!(filter.update(3_400), 3_100);
         assert_eq!(filter.update(3_500), 3_200);
+    }
+
+    #[test]
+    fn busy_backlight_does_not_move_the_measurement_deadline() {
+        let mut deadline = SampleDeadline::new(0);
+        assert!((0..60).all(|second| !deadline.due(second)));
+        assert!(deadline.due(60));
+        deadline.completed(61);
+        assert_eq!(deadline.next(), 121);
     }
 }

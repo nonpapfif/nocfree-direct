@@ -3,9 +3,9 @@
 
 use core::cell::RefCell;
 use core::slice;
+use core::sync::atomic::{AtomicBool, Ordering};
 
-use embassy_futures::join::{join, join4};
-use embassy_futures::select::{Either, select};
+use embassy_futures::join::{join, join5};
 use embassy_nrf::bind_interrupts;
 use embassy_nrf::interrupt::{self, InterruptExt, Priority};
 use embassy_nrf::peripherals::USBD;
@@ -15,75 +15,48 @@ use embassy_sync::blocking_mutex::Mutex;
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::channel::{Channel, TrySendError};
 use embassy_sync::signal::Signal;
-use embassy_time::{Duration, Instant, Timer};
+use embassy_time::{Duration, Timer};
 use embassy_usb::class::cdc_acm::{CdcAcmClass, State as CdcState};
 use embassy_usb::class::hid::{Config as HidConfig, HidWriter, State as HidState};
 use embassy_usb::driver::Driver as UsbDriver;
 use embassy_usb::{Builder, Config};
-use nocfree_and_rust::battery_ble::BatteryClientEvent;
-use nocfree_and_rust::battery_telemetry::{BatterySnapshot, USB_REPORT_BYTES};
-use nocfree_and_rust::battery_tracking::BatteryCache;
-use nocfree_and_rust::battery_usb::{BatteryUsbHandler, REPORT_DESCRIPTOR as BATTERY_DESCRIPTOR};
-use nocfree_and_rust::bond_store::{BondStore, DongleSecurity, run_storage};
-use nocfree_and_rust::dongle_battery::{DongleClients, DongleEvent};
-use nocfree_and_rust::dongle_ble::DongleClientEvent;
+use nocfree_and_rust::bond_store::{BondStore, SlotSecurity, run_storage};
+use nocfree_and_rust::dongle_ble::{DongleClient, DongleClientEvent};
 use nocfree_and_rust::dongle_protocol::{
     ATT_MTU, CONNECTION_INTERVAL_UNITS, CONNECTION_LATENCY, CONNECTION_TIMEOUT_UNITS,
-    DongleReportReceiver, advertisement_has_dongle_service,
+    DongleReportReceiver, LinkAction, Role, RoleFrames, link_action, parse_advertisement,
 };
 use nocfree_and_rust::output_router::ReportFrame;
 use nocfree_and_rust::platform::{
-    enable_usb_power_events, reboot_application, reboot_to_bootloader, softdevice_config,
-    update_usb_power,
+    DONGLE_LINKS, enable_usb_power_events, reboot_application, reboot_to_bootloader,
+    softdevice_config, update_usb_power,
 };
 use nocfree_and_rust::usb_descriptor::{
     CONSUMER_REPORT_BYTES, CONSUMER_REPORT_DESCRIPTOR, KEYBOARD_REPORT_BYTES,
     KEYBOARD_REPORT_DESCRIPTOR,
 };
 use nrf_softdevice::Softdevice;
-use nrf_softdevice::ble::{Address, EncryptError, SecurityMode, central, gatt_client};
+use nrf_softdevice::ble::{Address, Connection, EncryptError, SecurityMode, central, gatt_client};
 use static_cell::StaticCell;
 
 bind_interrupts!(struct Irqs {
     USBD => usb::InterruptHandler<USBD>;
 });
 
-static BONDS: BondStore = BondStore::new();
-static DONGLE_SECURITY: DongleSecurity = DongleSecurity::new(&BONDS);
+type Link = Signal<CriticalSectionRawMutex, (Connection, LinkAction)>;
+
+static BONDS: BondStore<2> = BondStore::new();
+static OPEN: [AtomicBool; 2] = [AtomicBool::new(false), AtomicBool::new(false)];
+static SECURITY: [SlotSecurity<2>; 2] = [
+    SlotSecurity::new(&BONDS, 0, &OPEN[0]),
+    SlotSecurity::new(&BONDS, 1, &OPEN[1]),
+];
+static BUSY: [AtomicBool; 2] = [AtomicBool::new(false), AtomicBool::new(false)];
+static LINKS: [Link; 2] = [Signal::new(), Signal::new()];
+static ROLE_FREE: Signal<CriticalSectionRawMutex, ()> = Signal::new();
+static FRAMES: Mutex<CriticalSectionRawMutex, RefCell<RoleFrames>> =
+    Mutex::new(RefCell::new(RoleFrames::new()));
 static REPORTS: Channel<CriticalSectionRawMutex, ReportFrame, 16> = Channel::new();
-static CONTROL: Signal<CriticalSectionRawMutex, ()> = Signal::new();
-static BATTERY: Mutex<CriticalSectionRawMutex, RefCell<BatteryCache>> =
-    Mutex::new(RefCell::new(BatteryCache::new()));
-
-fn battery_snapshot() -> BatterySnapshot {
-    BATTERY.lock(|cache| cache.borrow().snapshot(Instant::now().as_secs()))
-}
-
-fn accept_battery(bytes: &[u8]) {
-    BATTERY.lock(|cache| cache.borrow_mut().accept(bytes, Instant::now().as_secs()));
-}
-
-async fn receive_battery(connection: &nrf_softdevice::ble::Connection, clients: &DongleClients) {
-    if clients.discover_battery(connection).await.is_err() {
-        // An old keyboard without this service still has a working input connection.
-        core::future::pending::<()>().await;
-        return;
-    }
-    let Some(client) = clients.battery.get() else {
-        return;
-    };
-    let mut subscribed = false;
-    loop {
-        // Retry subscription failures without disconnecting the input client.
-        if !subscribed {
-            subscribed = client.status_cccd_write(true).await.is_ok();
-        }
-        if let Ok(bytes) = client.status_read().await {
-            accept_battery(&bytes);
-        }
-        Timer::after(Duration::from_secs(30)).await;
-    }
-}
 
 fn enqueue_report(frame: ReportFrame) {
     let mut pending = frame;
@@ -98,6 +71,14 @@ fn enqueue_report(frame: ReportFrame) {
     }
 }
 
+fn update_frames(change: impl FnOnce(&mut RoleFrames)) {
+    enqueue_report(FRAMES.lock(|frames| {
+        let mut frames = frames.borrow_mut();
+        change(&mut frames);
+        frames.merged()
+    }));
+}
+
 async fn run_usb_reports<'d, D: UsbDriver<'d>>(
     mut keyboard: HidWriter<'d, D, KEYBOARD_REPORT_BYTES>,
     mut consumer: HidWriter<'d, D, CONSUMER_REPORT_BYTES>,
@@ -105,7 +86,7 @@ async fn run_usb_reports<'d, D: UsbDriver<'d>>(
     loop {
         join(keyboard.ready(), consumer.ready()).await;
         REPORTS.clear();
-        enqueue_report(ReportFrame::default());
+        update_frames(|_| {});
         loop {
             let frame = REPORTS.receive().await;
             if keyboard.write(frame.keyboard.as_bytes()).await.is_err()
@@ -117,8 +98,8 @@ async fn run_usb_reports<'d, D: UsbDriver<'d>>(
     }
 }
 
-async fn wait_for_security(connection: &nrf_softdevice::ble::Connection) -> bool {
-    for _ in 0..250 {
+async fn wait_for_security(connection: &Connection) -> bool {
+    for _ in 0..1_500 {
         if connection.handle().is_none() {
             return false;
         }
@@ -137,7 +118,7 @@ async fn wait_for_security(connection: &nrf_softdevice::ble::Connection) -> bool
     false
 }
 
-async fn secure_connection(connection: &nrf_softdevice::ble::Connection) -> bool {
+async fn secure_connection(connection: &Connection) -> bool {
     match connection.encrypt() {
         Ok(()) => {}
         Err(EncryptError::PeerKeysNotFound) => {
@@ -150,34 +131,88 @@ async fn secure_connection(connection: &nrf_softdevice::ble::Connection) -> bool
     wait_for_security(connection).await
 }
 
-async fn disconnect(connection: &nrf_softdevice::ble::Connection) {
+async fn disconnect(connection: &Connection) {
     let _ = connection.disconnect();
     while connection.handle().is_some() {
         Timer::after(Duration::from_millis(5)).await;
     }
 }
 
-async fn run_receiver(softdevice: &Softdevice) -> ! {
+async fn run_link(connection: &Connection, role: Role, action: LinkAction) {
+    if action == LinkAction::Pair {
+        BONDS.clear(role.index());
+    }
+    if !secure_connection(connection).await {
+        return;
+    }
+    let Ok(client) = gatt_client::discover::<DongleClient>(connection).await else {
+        return;
+    };
+    if client.report_cccd_write(true).await.is_err() {
+        return;
+    }
+    update_frames(|frames| frames.clear(role));
+    let mut receiver = DongleReportReceiver::new();
+    let _ = gatt_client::run(connection, &client, |event| match event {
+        DongleClientEvent::ReportNotification(bytes) => {
+            if let Some(frame) = receiver.accept(bytes) {
+                update_frames(|frames| frames.set(role, frame));
+            }
+        }
+    })
+    .await;
+}
+
+async fn run_role(role: Role) -> ! {
+    loop {
+        let (connection, action) = LINKS[role.index()].wait().await;
+        run_link(&connection, role, action).await;
+        update_frames(|frames| frames.clear(role));
+        disconnect(&connection).await;
+        OPEN[role.index()].store(false, Ordering::Release);
+        BUSY[role.index()].store(false, Ordering::Release);
+        ROLE_FREE.signal(());
+    }
+}
+
+fn candidate(
+    report: &nrf_softdevice::raw::ble_gap_evt_adv_report_t,
+) -> Option<(Role, LinkAction, Address)> {
+    if report.type_.connectable() == 0 || report.data.len == 0 {
+        return None;
+    }
+    let data = unsafe { slice::from_raw_parts(report.data.p_data, report.data.len as usize) };
+    let advertised = parse_advertisement(data)?;
+    let index = advertised.role.index();
+    if BUSY[index].load(Ordering::Acquire) {
+        return None;
+    }
+    let address = Address::from_raw(report.peer_addr);
+    let action = link_action(
+        BONDS.has_peer(index),
+        BONDS.matches(index, address),
+        advertised.pairing,
+    );
+    (action != LinkAction::Ignore).then_some((advertised.role, action, address))
+}
+
+async fn run_scanner(softdevice: &Softdevice) -> ! {
     BONDS.wait_ready().await;
     loop {
-        BATTERY.lock(|cache| cache.borrow_mut().clear());
+        if BUSY.iter().all(|busy| busy.load(Ordering::Acquire)) {
+            ROLE_FREE.wait().await;
+            continue;
+        }
         let mut scan_config = central::ScanConfig::default();
         scan_config.window = scan_config.interval;
-        let address = match central::scan(softdevice, &scan_config, |report| {
-            if report.type_.connectable() == 0 || report.data.len == 0 {
-                return None;
-            }
-            let data =
-                unsafe { slice::from_raw_parts(report.data.p_data, report.data.len as usize) };
-            let address = Address::from_raw(report.peer_addr);
-            (advertisement_has_dongle_service(data) && BONDS.accepts_dongle_address(address))
-                .then_some(address)
-        })
-        .await
-        {
-            Ok(address) => address,
-            Err(_) => continue,
+        let Ok((role, action, address)) = central::scan(softdevice, &scan_config, candidate).await
+        else {
+            Timer::after(Duration::from_millis(10)).await;
+            continue;
         };
+        let index = role.index();
+        BUSY[index].store(true, Ordering::Release);
+        OPEN[index].store(action == LinkAction::Pair, Ordering::Release);
 
         let addresses = [&address];
         let mut config = central::ConnectConfig {
@@ -189,51 +224,13 @@ async fn run_receiver(softdevice: &Softdevice) -> ! {
         config.conn_params.max_conn_interval = CONNECTION_INTERVAL_UNITS;
         config.conn_params.slave_latency = CONNECTION_LATENCY;
         config.conn_params.conn_sup_timeout = CONNECTION_TIMEOUT_UNITS;
-        let connection =
-            match central::connect_with_security(softdevice, &config, &DONGLE_SECURITY).await {
-                Ok(connection) => connection,
-                Err(_) => continue,
-            };
-        if !secure_connection(&connection).await {
-            // A transient security failure must not erase the shared bond.
-            disconnect(&connection).await;
-            continue;
-        }
-        let client: DongleClients = match gatt_client::discover(&connection).await {
-            Ok(client) => client,
+        match central::connect_with_security(softdevice, &config, &SECURITY[index]).await {
+            Ok(connection) => LINKS[index].signal((connection, action)),
             Err(_) => {
-                disconnect(&connection).await;
-                continue;
+                OPEN[index].store(false, Ordering::Release);
+                BUSY[index].store(false, Ordering::Release);
             }
-        };
-        if client.input.report_cccd_write(true).await.is_err() {
-            disconnect(&connection).await;
-            continue;
         }
-
-        enqueue_report(ReportFrame::default());
-        let mut receiver = DongleReportReceiver::new();
-        let notifications = gatt_client::run(&connection, &client, |event| match event {
-            DongleEvent::Input(DongleClientEvent::ReportNotification(bytes)) => {
-                if let Some(frame) = receiver.accept(bytes) {
-                    enqueue_report(frame);
-                }
-            }
-            DongleEvent::Battery(BatteryClientEvent::StatusNotification(bytes)) => {
-                accept_battery(&bytes)
-            }
-        });
-        if let Either::Second(()) = select(
-            select(notifications, receive_battery(&connection, &client)),
-            CONTROL.wait(),
-        )
-        .await
-        {
-            disconnect(&connection).await;
-        }
-        BATTERY.lock(|cache| cache.borrow_mut().clear());
-        enqueue_report(ReportFrame::default());
-        drop(connection);
     }
 }
 
@@ -249,8 +246,9 @@ async fn cdc_control<'d, D: UsbDriver<'d>>(mut cdc: CdcAcmClass<'d, D>) -> ! {
                 }
             }
             2400 => {
-                BONDS.clear_dongle_peer();
-                CONTROL.signal(());
+                for role in Role::ALL {
+                    BONDS.clear(role.index());
+                }
                 Timer::after(Duration::from_millis(500)).await;
                 reboot_application();
             }
@@ -267,7 +265,7 @@ async fn main(_spawner: embassy_executor::Spawner) {
     let peripherals = embassy_nrf::init(nrf_config);
     interrupt::USBD.set_priority(Priority::P2);
 
-    let softdevice = Softdevice::enable(&softdevice_config(b"NocFree Rust Dongle"));
+    let softdevice = Softdevice::enable(&softdevice_config(b"NocFree Direct Dongle", DONGLE_LINKS));
     let flash = nrf_softdevice::Flash::take(softdevice);
     let (usb_detected, power_ready) = enable_usb_power_events();
     static VBUS: StaticCell<SoftwareVbusDetect> = StaticCell::new();
@@ -276,20 +274,16 @@ async fn main(_spawner: embassy_executor::Spawner) {
     let usb_driver = Driver::new(peripherals.USBD, Irqs, &*vbus);
     let mut usb_config = Config::new(0x239a, 0x80d8);
     usb_config.manufacturer = Some("NocFree");
-    usb_config.product = Some("NocFree Rust Dongle");
+    usb_config.product = Some("NocFree Direct Dongle");
     usb_config.serial_number = Some("RUST-DONGLE");
     usb_config.device_release = 0x0101;
-    let mut config_descriptor = [0; 320];
+    let mut config_descriptor = [0; 256];
     let mut bos_descriptor = [0; 64];
     let mut msos_descriptor = [0; 0];
     let mut control_buf = [0; 128];
     let mut keyboard_state = HidState::new();
     let mut consumer_state = HidState::new();
     let mut cdc_state = CdcState::new();
-    let mut battery_state = HidState::new();
-    let mut battery_handler = BatteryUsbHandler {
-        snapshot: battery_snapshot,
-    };
     let mut usb_builder = Builder::new(
         usb_driver,
         usb_config,
@@ -319,26 +313,17 @@ async fn main(_spawner: embassy_executor::Spawner) {
         },
     );
     let cdc = CdcAcmClass::new(&mut usb_builder, &mut cdc_state, 64);
-    let _battery = HidWriter::<_, USB_REPORT_BYTES>::new(
-        &mut usb_builder,
-        &mut battery_state,
-        HidConfig {
-            report_descriptor: BATTERY_DESCRIPTOR,
-            request_handler: Some(&mut battery_handler),
-            poll_ms: 255,
-            max_packet_size: USB_REPORT_BYTES as u16,
-        },
-    );
     let mut usb_device = usb_builder.build();
 
     join(
         softdevice.run_with_callback(|event| update_usb_power(vbus, event)),
         join(
-            join4(
+            join5(
                 usb_device.run(),
                 cdc_control(cdc),
                 run_usb_reports(keyboard, consumer),
-                run_receiver(softdevice),
+                run_scanner(softdevice),
+                join(run_role(Role::Left), run_role(Role::Right)),
             ),
             run_storage(flash, &BONDS),
         ),

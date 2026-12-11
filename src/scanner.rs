@@ -8,164 +8,11 @@ pub const IDLE_SCAN_MS: u16 = 10;
 pub const IDLE_SAFETY_SCAN_MS: u16 = 250;
 pub const DEBOUNCE_PRESS_MS: u16 = 5;
 pub const DEBOUNCE_RELEASE_MS: u16 = 5;
-// Builder tuning point. History: 3 ms (tested) -> 8 ms candidate -> 5 ms current.
-// Smaller values reduce latency, while larger values tolerate more cross-half transport
-// jitter. Rebuild and flash both halves together after changing this, then test fast
-// L-R-L/R-L-R sequences over both USB and BLE.
-pub const REORDER_WINDOW_MS: u64 = 5;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Half {
     Left,
     Right,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct TimedSnapshot {
-    pub half: Half,
-    pub pressed: u64,
-    pub source_micros: u64,
-    pub sequence: u16,
-    pub reconcile: bool,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum SequenceStatus {
-    First,
-    Next,
-    Gap,
-    Duplicate,
-}
-
-pub struct SnapshotOrderer<const N: usize> {
-    pending: [Option<TimedSnapshot>; N],
-    len: usize,
-    last_sequence: [Option<u16>; 2],
-}
-
-impl<const N: usize> Default for SnapshotOrderer<N> {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl<const N: usize> SnapshotOrderer<N> {
-    pub const fn new() -> Self {
-        assert!(N > 0);
-        Self {
-            pending: [None; N],
-            len: 0,
-            last_sequence: [None; 2],
-        }
-    }
-
-    pub fn push(&mut self, event: TimedSnapshot) -> Result<SequenceStatus, TimedSnapshot> {
-        let source = event.half as usize;
-        if event.reconcile {
-            self.remove_half(event.half);
-            self.last_sequence[source] = None;
-        }
-
-        let status = match self.last_sequence[source] {
-            None => SequenceStatus::First,
-            Some(previous) if event.sequence == previous => SequenceStatus::Duplicate,
-            Some(previous) if event.sequence == previous.wrapping_add(1) => SequenceStatus::Next,
-            Some(_) => SequenceStatus::Gap,
-        };
-        if status == SequenceStatus::Duplicate {
-            return Ok(status);
-        }
-        if self.len == N {
-            return Err(event);
-        }
-        self.last_sequence[source] = Some(event.sequence);
-
-        let mut position = self.len;
-        while position > 0 {
-            let previous = self.pending[position - 1].unwrap();
-            if previous.source_micros <= event.source_micros {
-                break;
-            }
-            self.pending[position] = Some(previous);
-            position -= 1;
-        }
-        self.pending[position] = Some(event);
-        self.len += 1;
-        Ok(status)
-    }
-
-    pub fn pop_ready(&mut self, now_micros: u64, window_micros: u64) -> Option<TimedSnapshot> {
-        let first = self.pending[0]?;
-        (first.source_micros.saturating_add(window_micros) <= now_micros)
-            .then(|| self.pop_oldest().unwrap())
-    }
-
-    pub fn pop_oldest(&mut self) -> Option<TimedSnapshot> {
-        let first = self.pending[0]?;
-        self.len -= 1;
-        for index in 0..self.len {
-            self.pending[index] = self.pending[index + 1];
-        }
-        self.pending[self.len] = None;
-        Some(first)
-    }
-
-    pub fn wait_micros(&self, now_micros: u64, window_micros: u64) -> Option<u64> {
-        self.pending[0].map(|first| {
-            first
-                .source_micros
-                .saturating_add(window_micros)
-                .saturating_sub(now_micros)
-        })
-    }
-
-    fn remove_half(&mut self, half: Half) {
-        let mut write = 0;
-        for read in 0..self.len {
-            let event = self.pending[read].unwrap();
-            if event.half != half {
-                self.pending[write] = Some(event);
-                write += 1;
-            }
-        }
-        for index in write..self.len {
-            self.pending[index] = None;
-        }
-        self.len = write;
-    }
-}
-
-const RIGHT_STATE_TAG: u64 = 1_u64 << 63;
-
-pub const fn encode_half_state(half: Half, pressed: u64) -> u64 {
-    match half {
-        Half::Left => pressed,
-        Half::Right => pressed | RIGHT_STATE_TAG,
-    }
-}
-
-pub const fn decode_half_state(encoded: u64) -> (Half, u64) {
-    if encoded & RIGHT_STATE_TAG == 0 {
-        (Half::Left, encoded)
-    } else {
-        (Half::Right, encoded & !RIGHT_STATE_TAG)
-    }
-}
-
-#[derive(Default)]
-pub struct SnapshotMerger {
-    left: u64,
-    right: u64,
-}
-
-impl SnapshotMerger {
-    pub const fn update(&mut self, half: Half, pressed: u64) -> u128 {
-        match half {
-            Half::Left => self.left = pressed,
-            Half::Right => self.right = pressed,
-        }
-        global_snapshot(self.left, self.right)
-    }
 }
 
 impl Half {
@@ -219,8 +66,11 @@ pub fn decode_pressed(half: Half, port_words: [u16; EXPANDER_COUNT]) -> u64 {
     pressed
 }
 
-pub const fn global_snapshot(left: u64, right: u64) -> u128 {
-    left as u128 | ((right as u128) << LEFT_KEY_COUNT)
+pub const fn half_snapshot(half: Half, pressed: u64) -> u128 {
+    match half {
+        Half::Left => pressed as u128,
+        Half::Right => (pressed as u128) << LEFT_KEY_COUNT,
+    }
 }
 
 pub const fn failure_backoff_ms(fail_streak: u8) -> u16 {
@@ -296,7 +146,6 @@ impl<const N: usize> Debouncer<N> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::vec::Vec;
 
     #[test]
     fn released_and_pressed_levels_are_active_low() {
@@ -339,16 +188,10 @@ mod tests {
     #[cfg(feature = "layout-kr")]
     #[test]
     fn kr_scan_matches_official_port_limits() {
-        // 이 테스트가 검증하는 시나리오: KR 오른쪽은 실물에 없는 0x24 P1.7을 제외하고 0x21 P0.3을 포함한다.
-        // Given: 실물에서 확인된 오른쪽 행 길이를 사용한다.
         assert_eq!(Half::Right.row_counts(), [8, 8, 8, 7, 8, 7]);
-
-        // When: 과거에 잘못 포함했던 0x24 P1.7을 누른 상태로 만든다.
         let released = [u16::MAX; EXPANDER_COUNT];
         let mut unused_right_bit = released;
         unused_right_bit[2] &= !(1 << 15);
-
-        // Then: 해당 비트는 키가 아니며 0x21 P0.0~P0.3 네 비트만 추가 키로 해석한다.
         assert_eq!(decode_pressed(Half::Right, unused_right_bit), 0);
 
         for extra in 0..EXTRA_RIGHT_KEYS {
@@ -364,19 +207,13 @@ mod tests {
     #[cfg(feature = "layout-kr")]
     #[test]
     fn kr_left_reads_y_and_h_from_the_seventh_standard_port_bits() {
-        // 이 테스트가 검증하는 시나리오: KR 왼쪽 Y/H가 응답하지 않는 0x21이 아니라 0x22의 일곱 번째 비트에 있다.
-        // Given: 모든 키가 해제된 PCA9555 입력값을 준비한다.
         let released = [u16::MAX; EXPANDER_COUNT];
-
-        // When: 0x22 P0.6과 P1.6을 각각 누른다.
         let mut y_pressed = released;
         y_pressed[1] &= !(1 << 6);
         let mut h_pressed = released;
         h_pressed[1] &= !(1 << 14);
         let mut absent_extra_port = released;
         absent_extra_port[3] &= !(1 << 0);
-
-        // Then: Y/H raw만 검출되고 0x21 입력은 왼쪽 키로 해석되지 않는다.
         assert_eq!(decode_pressed(Half::Left, y_pressed), 1_u64 << 20);
         assert_eq!(decode_pressed(Half::Left, h_pressed), 1_u64 << 27);
         assert_eq!(decode_pressed(Half::Left, absent_extra_port), 0);
@@ -413,115 +250,17 @@ mod tests {
     }
 
     #[test]
+    fn half_snapshots_place_each_half_in_its_own_raw_range() {
+        assert_eq!(half_snapshot(Half::Left, 0b101), 0b101);
+        assert_eq!(
+            half_snapshot(Half::Right, 0b101),
+            0b101_u128 << LEFT_KEY_COUNT
+        );
+    }
+
+    #[test]
     fn idle_safety_scan_is_much_slower_than_the_old_poll() {
         assert_eq!(IDLE_SAFETY_SCAN_MS, 250);
         assert!(IDLE_SAFETY_SCAN_MS >= IDLE_SCAN_MS * 20);
-    }
-
-    #[test]
-    fn one_tagged_stream_preserves_cross_half_arrival_order() {
-        let mut merger = SnapshotMerger::default();
-        let updates = [
-            encode_half_state(Half::Right, 1 << 7),
-            encode_half_state(Half::Left, 1 << 3),
-            encode_half_state(Half::Right, (1 << 7) | (1 << 19)),
-        ];
-        let expected = [
-            1_u128 << (LEFT_KEY_COUNT + 7),
-            (1_u128 << 3) | (1_u128 << (LEFT_KEY_COUNT + 7)),
-            (1_u128 << 3) | (1_u128 << (LEFT_KEY_COUNT + 7)) | (1_u128 << (LEFT_KEY_COUNT + 19)),
-        ];
-
-        for (encoded, expected) in updates.into_iter().zip(expected) {
-            let (half, pressed) = decode_half_state(encoded);
-            assert_eq!(merger.update(half, pressed), expected);
-        }
-    }
-
-    #[test]
-    fn detects_duplicate_gap_and_reconciliation() {
-        let event = |sequence, reconcile| TimedSnapshot {
-            half: Half::Right,
-            pressed: sequence as u64,
-            source_micros: sequence as u64,
-            sequence,
-            reconcile,
-        };
-        let mut orderer = SnapshotOrderer::<4>::new();
-        assert_eq!(orderer.push(event(10, false)), Ok(SequenceStatus::First));
-        assert_eq!(
-            orderer.push(event(10, false)),
-            Ok(SequenceStatus::Duplicate)
-        );
-        assert_eq!(orderer.push(event(12, false)), Ok(SequenceStatus::Gap));
-        assert_eq!(orderer.push(event(40, true)), Ok(SequenceStatus::First));
-        assert_eq!(orderer.pop_oldest(), Some(event(40, true)));
-        assert_eq!(orderer.pop_oldest(), None);
-    }
-
-    #[test]
-    fn selects_the_smallest_clean_window_over_ten_thousand_events() {
-        const EVENT_COUNT: usize = 10_000;
-        let mut clean = [false; 8];
-
-        for window_ms in 1..=8_u64 {
-            let mut arrivals = Vec::with_capacity(EVENT_COUNT);
-            let mut sequences = [0_u16; 2];
-            let mut states = [0_u64; 2];
-            for id in 0..EVENT_COUNT {
-                let half = if id & 1 == 0 { Half::Left } else { Half::Right };
-                let source = half as usize;
-                states[source] ^= 1;
-                let source_micros = id as u64 * 1_000;
-                let transport_delay = if half == Half::Right { 4_000 } else { 0 };
-                arrivals.push((
-                    source_micros + transport_delay,
-                    TimedSnapshot {
-                        half,
-                        pressed: states[source],
-                        source_micros,
-                        sequence: sequences[source],
-                        reconcile: false,
-                    },
-                ));
-                sequences[source] = sequences[source].wrapping_add(1);
-            }
-            arrivals.sort_by_key(|(arrival, event)| (*arrival, event.source_micros));
-
-            let mut orderer = SnapshotOrderer::<16>::new();
-            let mut merger = SnapshotMerger::default();
-            let mut output_count = 0;
-            let mut reordered = 0;
-            let mut previous_time = None;
-            let mut merged = 0;
-            for (arrival, event) in arrivals {
-                assert!(orderer.push(event).is_ok());
-                while let Some(ready) = orderer.pop_ready(arrival, window_ms * 1_000) {
-                    if previous_time.is_some_and(|previous| previous >= ready.source_micros) {
-                        reordered += 1;
-                    }
-                    previous_time = Some(ready.source_micros);
-                    merged = merger.update(ready.half, ready.pressed);
-                    output_count += 1;
-                }
-            }
-            while let Some(ready) = orderer.pop_oldest() {
-                if previous_time.is_some_and(|previous| previous >= ready.source_micros) {
-                    reordered += 1;
-                }
-                previous_time = Some(ready.source_micros);
-                merged = merger.update(ready.half, ready.pressed);
-                output_count += 1;
-            }
-
-            let lost = EVENT_COUNT - output_count;
-            let duplicate = output_count.saturating_sub(EVENT_COUNT);
-            let stuck = merged;
-            clean[window_ms as usize - 1] =
-                lost == 0 && duplicate == 0 && reordered == 0 && stuck == 0;
-        }
-
-        assert_eq!(clean, [false, false, true, true, true, true, true, true]);
-        assert_eq!(REORDER_WINDOW_MS, 5);
     }
 }
