@@ -1,13 +1,23 @@
 # NocFree Direct
 
-Independent `no_std` Rust firmware for the nRF52833-based NocFree & split keyboard
-(Embassy plus nrf-softdevice S140 7.3.0). It started from
-[`NocFreeKB/NocFree-and-zmk`](https://github.com/NocFreeKB/NocFree-and-zmk) behavior and is not an
-official NocFree release.
+Independent `no_std` Rust firmware for the nRF52833-based NocFree & ANSI split keyboard
+(Embassy plus nrf-softdevice S140 7.3.0). Fork of
+[`jhkim0218/Nocfree-and-ZMK-rust`](https://github.com/jhkim0218/Nocfree-and-ZMK-rust) (MIT, git
+remote `upstream`). Not an official NocFree release.
 
-> [!CAUTION]
-> This design has been verified only by host tests and ARM builds. Nothing here has been flashed
-> to hardware. Read [RECOVERY.md](RECOVERY.md) before flashing, and flash one half at a time.
+## Status
+
+- Project: active. Work branch `direct-dongle`, merged to `master`.
+- 2026-12-11: left, right and dongle flashed from commit `286ebec` artifacts on one ANSI set
+  (macOS). Verified by the user: wired typing on each half, wireless first-time pairing of both
+  halves to the dongle, typing and cross-half Cmd/Shift through the dongle.
+- Not yet verified: deep sleep and wake, reconnect after sleep, long-run stability, battery life,
+  desk-distance range, stale-key release on a dropped link.
+- macOS does not share Shift/Cmd between two USB keyboards. In wired mode (both halves on USB)
+  cross-half modifiers need Karabiner-Elements, which merges devices into one virtual keyboard.
+  The dongle merges in firmware, so wireless mode needs nothing.
+- Next task: one week of daily wireless use with the sleep/wake and range checks above; done when
+  no stuck key, no lost pairing and no missed right-half key is observed.
 
 ## Design
 
@@ -72,6 +82,36 @@ The builder formats, tests, runs Clippy, builds `left`, `right` and `dongle`, pa
 
 Binaries and serial DFU packages go to `target/release-artifacts`. Host tests alone:
 `cargo test --target aarch64-apple-darwin`.
+
+On this Mac the toolchain is set up as:
+
+```text
+export PATH="$PWD/.tools/venv/bin:/opt/homebrew/opt/rustup/bin:$PATH"
+export LIBCLANG_PATH=/Library/Developer/CommandLineTools/usr/lib
+```
+
+`.tools/venv` holds `adafruit-nrfutil`. Release builds are reproducible: the same commit gives the
+same UF2 SHA-256.
+
+## Flash (macOS)
+
+Only with the owner's approval, one part at a time. Find the part's CDC port by its USB serial
+(`ioreg -r -c IOUSBHostDevice -l -w0`), set it to 1200 baud to enter the serial DFU bootloader
+(`239a:002a`, same port name), then:
+
+```text
+.tools/venv/bin/adafruit-nrfutil dfu serial --package target/release-artifacts/<Part>_DFU.zip \
+  --port /dev/cu.usbmodemXXXX --baudrate 115200
+```
+
+Success needs `Device programmed.` and the part returning as `NocFree Direct Left/Right/Dongle`.
+
+## Restore stock firmware
+
+Official V2.4.5 files (the version this set shipped with) are kept outside git in
+`.tools/factory/v2.4.5/`: UF2s, the vendor Mac recovery app archive, and its serial DFU packages
+in `app-zips/` (`left_ansi.zip`, `right_ansi.zip`, `dongle.zip`). Flash them with the same
+1200-baud touch and `adafruit-nrfutil dfu serial` command. Restore all three parts together.
 
 ## Memory
 
