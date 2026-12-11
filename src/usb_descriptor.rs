@@ -152,9 +152,56 @@ pub const CONSUMER_POINTER_REPORT_DESCRIPTOR: &[u8] = &[
     0xc0, // End Collection (Application)
 ];
 
+pub const VENDOR_USAGE_PAGE: u16 = 0xff60;
+pub const VENDOR_USAGE: u8 = 0x62;
+
+pub const VENDOR_REPORT_DESCRIPTOR: &[u8] = &[
+    0x06, 0x60, 0xff, // Usage Page (Vendor 0xFF60)
+    0x09, 0x62, // Usage (0x62)
+    0xa1, 0x01, // Collection (Application)
+    0x85, 0x02, // Report ID (2)
+    0x09, 0x63, // Usage (0x63)
+    0x15, 0x00, // Logical Minimum (0)
+    0x26, 0xff, 0x00, // Logical Maximum (255)
+    0x75, 0x08, // Report Size (8)
+    0x95, 0x04, // Report Count (4)
+    0xb1, 0x02, // Feature (Data, Variable, Absolute)
+    0xc0, // End Collection
+];
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn vendor_descriptor_declares_one_four_byte_feature_report() {
+        use crate::battery_report::{FEATURE_DATA_BYTES, FEATURE_REPORT_ID};
+        assert!(VENDOR_REPORT_DESCRIPTOR.starts_with(&[0x06, 0x60, 0xff, 0x09, VENDOR_USAGE]));
+        assert_eq!(VENDOR_USAGE_PAGE, 0xff60);
+        assert!(
+            VENDOR_REPORT_DESCRIPTOR
+                .windows(2)
+                .any(|b| b == [0x85, FEATURE_REPORT_ID])
+        );
+        assert!(
+            VENDOR_REPORT_DESCRIPTOR
+                .windows(4)
+                .any(|b| b == [0x75, 0x08, 0x95, FEATURE_DATA_BYTES as u8])
+        );
+        assert_eq!(
+            VENDOR_REPORT_DESCRIPTOR
+                .iter()
+                .filter(|b| **b == 0xb1)
+                .count(),
+            1
+        );
+        assert!(VENDOR_REPORT_DESCRIPTOR.ends_with(&[0xb1, 0x02, 0xc0]));
+        assert!(
+            !VENDOR_REPORT_DESCRIPTOR
+                .windows(2)
+                .any(|b| b == [0x81, 0x02])
+        );
+    }
 
     #[test]
     fn report_sizes_match_the_descriptors() {

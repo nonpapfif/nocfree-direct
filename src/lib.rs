@@ -1,6 +1,8 @@
 #![cfg_attr(not(test), no_std)]
 
 pub mod advertising;
+pub mod battery;
+pub mod battery_report;
 pub mod bond_record;
 #[cfg(target_arch = "arm")]
 pub mod bond_store;

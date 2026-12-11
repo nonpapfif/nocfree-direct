@@ -1,11 +1,13 @@
-use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering};
 
 use embassy_futures::join::{join, join3, join5};
 use embassy_futures::select::{Either, Either3, select, select3};
+use embassy_nrf::Peri;
 use embassy_nrf::gpio::{Flex, Input, Level, Output, OutputDrive, Pull};
 use embassy_nrf::interrupt::typelevel::Binding;
 use embassy_nrf::interrupt::{self, InterruptExt, Priority};
-use embassy_nrf::peripherals::{TWISPI0, USBD};
+use embassy_nrf::peripherals::{P0_04, SAADC, TWISPI0, USBD};
+use embassy_nrf::saadc::{self, ChannelConfig, Saadc};
 use embassy_nrf::twim::{self, Twim};
 use embassy_nrf::usb::vbus_detect::SoftwareVbusDetect;
 use embassy_nrf::usb::{self, Driver};
@@ -26,6 +28,11 @@ use nrf_softdevice::{RawError, Softdevice, raw};
 use static_cell::StaticCell;
 
 use crate::advertising::{self, Plan};
+use crate::battery::{
+    NOTIFY_MAX_MS, SAMPLE_SECS, UNKNOWN_PERCENT, VoltageFilter, millivolts_from_sample,
+    percent_from_millivolts, should_notify,
+};
+use crate::battery_report::{FeatureHandler, encode_message, half_feature_data};
 use crate::bond_store::{BondStore, SlotSecurity, run_storage};
 use crate::dongle_ble::{DongleServer, DongleServerEvent};
 use crate::dongle_protocol::{
@@ -48,6 +55,7 @@ use crate::status_led::{LED_TICK_MS, pairing_led_on};
 use crate::usb_descriptor::{
     CONSUMER_POINTER_REPORT_BYTES, CONSUMER_POINTER_REPORT_DESCRIPTOR, KEYBOARD_REPORT_BYTES,
     KEYBOARD_REPORT_DESCRIPTOR, USB_CONSUMER_REPORT_ID, USB_POINTER_REPORT_ID,
+    VENDOR_REPORT_DESCRIPTOR,
 };
 
 const NOTIFICATION_RETRIES: u8 = 40;
@@ -68,6 +76,10 @@ static OUTPUT_CHANGED: Signal<CriticalSectionRawMutex, ()> = Signal::new();
 static PAIR_REQUEST: Signal<CriticalSectionRawMutex, ()> = Signal::new();
 static ADV_RESTART: Signal<CriticalSectionRawMutex, ()> = Signal::new();
 static SUBSCRIBED: Signal<CriticalSectionRawMutex, ()> = Signal::new();
+static BATTERY_SUBSCRIBED: Signal<CriticalSectionRawMutex, ()> = Signal::new();
+static BATTERY_CHANGED: Signal<CriticalSectionRawMutex, ()> = Signal::new();
+static BATTERY: AtomicU8 = AtomicU8::new(UNKNOWN_PERCENT);
+static OWN_ROLE: AtomicU8 = AtomicU8::new(0);
 static ADV_EPOCH_MS: AtomicU32 = AtomicU32::new(0);
 static BONDS: BondStore<1> = BondStore::new();
 static PAIRING: AtomicBool = AtomicBool::new(false);
@@ -287,6 +299,90 @@ async fn notify_reports(connection: &nrf_softdevice::ble::Connection, server: &D
     }
 }
 
+async fn notify_battery(connection: &nrf_softdevice::ble::Connection, server: &DongleServer) {
+    BATTERY_SUBSCRIBED.wait().await;
+    let mut last = None;
+    loop {
+        let percent = BATTERY.load(Ordering::Acquire);
+        let now = Instant::now().as_millis();
+        if should_notify(last, percent, now) {
+            let message = encode_message(percent);
+            for _ in 0..NOTIFICATION_RETRIES {
+                match server.dongle.notify_battery(connection, &message) {
+                    Err(NotifyValueError::Disconnected) => return,
+                    Err(NotifyValueError::Raw(RawError::Resources | RawError::Busy)) => {
+                        Timer::after(Duration::from_millis(5)).await;
+                    }
+                    _ => break,
+                }
+            }
+            last = Some((percent, now));
+        }
+        select(
+            BATTERY_CHANGED.wait(),
+            Timer::after(Duration::from_millis(NOTIFY_MAX_MS)),
+        )
+        .await;
+    }
+}
+
+async fn sample_battery<I>(
+    irqs: I,
+    adc: &mut Peri<'_, SAADC>,
+    pin: &mut Peri<'_, P0_04>,
+    enable: &mut Output<'_>,
+    filter: &mut VoltageFilter,
+) -> u8
+where
+    I: Binding<interrupt::typelevel::SAADC, saadc::InterruptHandler>,
+{
+    enable.set_high();
+    let mut saadc = Saadc::new(
+        adc.reborrow(),
+        irqs,
+        saadc::Config::default(),
+        [ChannelConfig::single_ended(pin.reborrow())],
+    );
+    saadc.calibrate().await;
+    Timer::after(Duration::from_millis(5)).await;
+    let mut total = 0_i32;
+    for _ in 0..8 {
+        let mut sample = [0_i16; 1];
+        saadc.sample(&mut sample).await;
+        total += i32::from(sample[0]);
+    }
+    drop(saadc);
+    enable.set_low();
+    percent_from_millivolts(filter.update(millivolts_from_sample((total / 8) as i16)))
+}
+
+async fn run_battery<I>(
+    irqs: I,
+    mut adc: Peri<'_, SAADC>,
+    mut pin: Peri<'_, P0_04>,
+    mut enable: Output<'_>,
+) -> !
+where
+    I: Binding<interrupt::typelevel::SAADC, saadc::InterruptHandler> + Copy,
+{
+    let mut filter = VoltageFilter::new();
+    loop {
+        let percent = sample_battery(irqs, &mut adc, &mut pin, &mut enable, &mut filter).await;
+        BATTERY.store(percent, Ordering::Release);
+        BATTERY_CHANGED.signal(());
+        Timer::after(Duration::from_secs(SAMPLE_SECS)).await;
+    }
+}
+
+fn usb_feature_data() -> [u8; 4] {
+    let role = if OWN_ROLE.load(Ordering::Relaxed) == 0 {
+        Role::Left
+    } else {
+        Role::Right
+    };
+    half_feature_data(role, BATTERY.load(Ordering::Acquire), usb_power_detected())
+}
+
 async fn wait_any_event() -> BleEvent {
     match select3(
         OUTPUT_CHANGED.wait(),
@@ -320,8 +416,10 @@ fn apply_event(event: BleEvent) {
 }
 
 fn on_server_event(event: DongleServerEvent) {
-    if event == DongleServerEvent::Subscribed {
-        SUBSCRIBED.signal(());
+    match event {
+        DongleServerEvent::Subscribed => SUBSCRIBED.signal(()),
+        DongleServerEvent::BatterySubscribed => BATTERY_SUBSCRIBED.signal(()),
+        DongleServerEvent::Other => {}
     }
 }
 
@@ -435,6 +533,7 @@ async fn run_ble(softdevice: &Softdevice, server: &DongleServer, role: Role) -> 
             }
         };
         SUBSCRIBED.reset();
+        BATTERY_SUBSCRIBED.reset();
         let _ = gatt_server::set_sys_attrs(&connection, None);
         set_connection_tx_power(&connection);
         let accepted = half_accepts_bond(
@@ -449,7 +548,10 @@ async fn run_ble(softdevice: &Softdevice, server: &DongleServer, role: Role) -> 
         let event = match secured {
             Ok(true) => match select3(
                 gatt_server::run(&connection, server, on_server_event),
-                notify_reports(&connection, server),
+                select(
+                    notify_reports(&connection, server),
+                    notify_battery(&connection, server),
+                ),
                 wait_link_event(),
             )
             .await
@@ -543,6 +645,7 @@ pub async fn run<I>(half: Half, irqs: I)
 where
     I: Binding<interrupt::typelevel::USBD, usb::InterruptHandler<USBD>>
         + Binding<interrupt::typelevel::TWISPI0, twim::InterruptHandler<TWISPI0>>
+        + Binding<interrupt::typelevel::SAADC, saadc::InterruptHandler>
         + Copy,
 {
     let mut nrf_config = embassy_nrf::config::Config::default();
@@ -551,6 +654,7 @@ where
     let peripherals = embassy_nrf::init(nrf_config);
     interrupt::USBD.set_priority(Priority::P2);
     interrupt::TWISPI0.set_priority(Priority::P3);
+    interrupt::SAADC.set_priority(Priority::P3);
 
     let (role, device_name, product, serial, vendor_id, product_id) = match half {
         Half::Left => (
@@ -570,7 +674,7 @@ where
             0x615e,
         ),
     };
-    let (key_interrupt, _battery_enable, red_status, blue_status, wake_pin) = match half {
+    let (key_interrupt, battery_enable, red_status, blue_status, wake_pin) = match half {
         Half::Left => (
             Input::new(peripherals.P0_31, Pull::Up),
             Output::new(peripherals.P0_05, Level::Low, OutputDrive::Standard),
@@ -591,6 +695,7 @@ where
         ),
     };
 
+    OWN_ROLE.store(role.index() as u8, Ordering::Relaxed);
     let softdevice = Softdevice::enable(&softdevice_config(device_name, HALF_LINKS));
     let server = DongleServer::new(softdevice).unwrap();
     let flash = nrf_softdevice::Flash::take(softdevice);
@@ -627,6 +732,8 @@ where
     let mut keyboard_state = HidState::new();
     let mut consumer_state = HidState::new();
     let mut cdc_state = CdcState::new();
+    let mut vendor_state = HidState::new();
+    let mut vendor_handler = FeatureHandler(usb_feature_data);
     let mut usb_builder = Builder::new(
         usb_driver,
         usb_config,
@@ -656,6 +763,16 @@ where
         },
     );
     let cdc = CdcAcmClass::new(&mut usb_builder, &mut cdc_state, 64);
+    let _vendor = HidWriter::<_, 8>::new(
+        &mut usb_builder,
+        &mut vendor_state,
+        HidConfig {
+            report_descriptor: VENDOR_REPORT_DESCRIPTOR,
+            request_handler: Some(&mut vendor_handler),
+            poll_ms: 255,
+            max_packet_size: 8,
+        },
+    );
     let mut usb_device = usb_builder.build();
 
     join(
@@ -675,7 +792,10 @@ where
                 run_status_leds(red_status, blue_status),
                 run_deep_sleep(wake_pin),
             ),
-            run_key_tap_output(),
+            join(
+                run_key_tap_output(),
+                run_battery(irqs, peripherals.SAADC, peripherals.P0_04, battery_enable),
+            ),
         ),
     )
     .await;

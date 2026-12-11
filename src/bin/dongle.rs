@@ -3,7 +3,7 @@
 
 use core::cell::RefCell;
 use core::slice;
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
 use embassy_futures::join::{join, join3, join5};
 use embassy_nrf::bind_interrupts;
@@ -20,6 +20,8 @@ use embassy_usb::class::cdc_acm::{CdcAcmClass, State as CdcState};
 use embassy_usb::class::hid::{Config as HidConfig, HidWriter, State as HidState};
 use embassy_usb::driver::Driver as UsbDriver;
 use embassy_usb::{Builder, Config};
+use nocfree_and_rust::battery::UNKNOWN_PERCENT;
+use nocfree_and_rust::battery_report::{FeatureHandler, decode_message, dongle_slot, feature_data};
 use nocfree_and_rust::bond_store::{BondStore, SlotSecurity, run_storage};
 use nocfree_and_rust::dongle_ble::{DongleClient, DongleClientEvent};
 use nocfree_and_rust::dongle_protocol::{
@@ -34,7 +36,7 @@ use nocfree_and_rust::platform::{
 };
 use nocfree_and_rust::usb_descriptor::{
     CONSUMER_REPORT_BYTES, CONSUMER_REPORT_DESCRIPTOR, KEYBOARD_REPORT_BYTES,
-    KEYBOARD_REPORT_DESCRIPTOR,
+    KEYBOARD_REPORT_DESCRIPTOR, VENDOR_REPORT_DESCRIPTOR,
 };
 use nrf_softdevice::ble::{
     Address, AuthenticateError, Connection, EncryptError, SecurityMode, central, gatt_client,
@@ -56,6 +58,11 @@ static SECURITY: [SlotSecurity<2>; 2] = [
 ];
 static BUSY: [AtomicBool; 2] = [AtomicBool::new(false), AtomicBool::new(false)];
 static LINKS: [Link; 2] = [Signal::new(), Signal::new()];
+static BATTERY: [AtomicU8; 2] = [
+    AtomicU8::new(UNKNOWN_PERCENT),
+    AtomicU8::new(UNKNOWN_PERCENT),
+];
+static CONNECTED: [AtomicBool; 2] = [AtomicBool::new(false), AtomicBool::new(false)];
 static ROLE_FREE: Signal<CriticalSectionRawMutex, ()> = Signal::new();
 static FRAMES: Mutex<CriticalSectionRawMutex, RefCell<RoleFrames>> =
     Mutex::new(RefCell::new(RoleFrames::new()));
@@ -72,6 +79,16 @@ fn enqueue_report(frame: ReportFrame) {
             }
         }
     }
+}
+
+fn usb_feature_data() -> [u8; 4] {
+    let slot = |index: usize| {
+        dongle_slot(
+            BATTERY[index].load(Ordering::Acquire),
+            CONNECTED[index].load(Ordering::Acquire),
+        )
+    };
+    feature_data(slot(0), slot(1))
 }
 
 fn now_ms() -> u64 {
@@ -173,12 +190,21 @@ async fn run_link(connection: &Connection, role: Role) {
     if client.report_cccd_write(true).await.is_err() {
         return;
     }
+    if client.battery_cccd_write(true).await.is_err() {
+        return;
+    }
     update_frames(|frames| frames.clear(role));
+    CONNECTED[role.index()].store(true, Ordering::Release);
     let mut receiver = DongleReportReceiver::new();
     let _ = gatt_client::run(connection, &client, |event| match event {
         DongleClientEvent::ReportNotification(bytes) => {
             if let Some(frame) = receiver.accept(bytes) {
                 update_frames(|frames| frames.set(role, frame, now_ms()));
+            }
+        }
+        DongleClientEvent::BatteryNotification(bytes) => {
+            if let Some(percent) = decode_message(&bytes) {
+                BATTERY[role.index()].store(percent, Ordering::Release);
             }
         }
     })
@@ -189,6 +215,7 @@ async fn run_role(role: Role) -> ! {
     loop {
         let connection = LINKS[role.index()].wait().await;
         run_link(&connection, role).await;
+        CONNECTED[role.index()].store(false, Ordering::Release);
         update_frames(|frames| frames.clear(role));
         disconnect(&connection).await;
         OPEN[role.index()].store(false, Ordering::Release);
@@ -312,6 +339,8 @@ async fn main(_spawner: embassy_executor::Spawner) {
     let mut keyboard_state = HidState::new();
     let mut consumer_state = HidState::new();
     let mut cdc_state = CdcState::new();
+    let mut vendor_state = HidState::new();
+    let mut vendor_handler = FeatureHandler(usb_feature_data);
     let mut usb_builder = Builder::new(
         usb_driver,
         usb_config,
@@ -341,6 +370,16 @@ async fn main(_spawner: embassy_executor::Spawner) {
         },
     );
     let cdc = CdcAcmClass::new(&mut usb_builder, &mut cdc_state, 64);
+    let _vendor = HidWriter::<_, 8>::new(
+        &mut usb_builder,
+        &mut vendor_state,
+        HidConfig {
+            report_descriptor: VENDOR_REPORT_DESCRIPTOR,
+            request_handler: Some(&mut vendor_handler),
+            poll_ms: 255,
+            max_packet_size: 8,
+        },
+    );
     let mut usb_device = usb_builder.build();
 
     join(

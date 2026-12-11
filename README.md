@@ -61,8 +61,39 @@ the half advertises pairing mode. Pairing-mode advertising stops after 120 s; a 
 
 Dropped with the split link: cross-half Fn combos, mouse movement and wheel on the right half
 while Caps is held on the left, OS mode switching (`Fn+M`, `Fn+N`), `Fn+1/2/3` profiles,
-the battery text (`Fn+I`), NocFree Link remapping, battery sampling, and the backlight (pins are
-driven off).
+the battery text (`Fn+I`), NocFree Link remapping, and the backlight (pins are driven off).
+Battery percent is reported to host apps only (see Battery report).
+
+## Battery report
+
+Each half samples its battery at boot and every 60 s (SAADC on P0_04 through the divider that
+the enable pin P0_31 right or P0_05 left switches on, SAADC enabled only during the sample) and
+keeps a 0-100 percent, 0xFF when unknown. Over BLE the half sends it to the dongle on a separate
+notify characteristic (`f3641502-00b0-4240-ba50-05ca45bf8abc`, one byte) after the dongle enables
+its notifications: at connection, on any change, and at least every 5 minutes. Key frames are not
+affected.
+
+The dongle and each half on USB expose one extra HID interface (last interface, so the keyboard,
+consumer and CDC interfaces keep their numbers): usage page `0xFF60`, usage `0x62`, one Feature
+report with report ID `0x02`. Read it with GET_REPORT (Feature, ID 2). The data is 4 bytes; the
+report on the wire is `02 LL LF RL RF` (host APIs that take the ID separately, such as hidapi
+`get_feature_report`, expect the ID as the first buffer byte and return 5 bytes).
+
+| Byte | Meaning |
+|---|---|
+| 0 | left percent 0-100, `0xFF` never received |
+| 1 | left flags: bit0 connected now, bit1 charging / USB powered |
+| 2 | right percent, same coding |
+| 3 | right flags |
+
+Dongle: a slot keeps the last percent after a disconnect with bit0 clear, bit1 is always 0.
+Half on USB: only its own slot is filled, with bit0 and bit1 set; the other slot is `0xFF`, 0.
+Charging means USB power is present, not that the cell is charging.
+
+Descriptor bytes (`usb_descriptor::VENDOR_REPORT_DESCRIPTOR`):
+`06 60 ff 09 62 a1 01 85 02 09 63 15 00 26 ff 00 75 08 95 04 b1 02 c0`.
+The percent curve is the upstream one (stock 2.31 V = 0 % to 3.30 V = 100 %); it has not been
+calibrated against a measured cell on this hardware.
 
 ## Build
 

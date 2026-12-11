@@ -6,7 +6,6 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 REMOVED_MODULES = (
     "backlight",
-    "battery",
     "battery_ble",
     "battery_status",
     "battery_telemetry",
@@ -126,6 +125,18 @@ class RepositoryContractTests(unittest.TestCase):
         self.assertIn("reboot_to_bootloader()", dongle)
         self.assertIn("CdcAcmClass", dongle)
         self.assertIn("HidWriter", dongle)
+
+    def test_battery_report_keeps_frames_and_adds_a_last_vendor_interface(self) -> None:
+        half = read("src/half.rs")
+        dongle = read("src/bin/dongle.rs")
+        descriptor = read("src/usb_descriptor.rs")
+        self.assertIn("BATTERY_SUBSCRIBED.wait().await", half)
+        self.assertIn("single_ended(pin.reborrow())", half)
+        self.assertIn("drop(saadc)", half)
+        self.assertIn("battery_cccd_write(true)", dongle)
+        self.assertIn("0x06, 0x60, 0xff", descriptor)
+        for text in (half, dongle):
+            self.assertLess(text.index("CdcAcmClass::new("), text.index("report_descriptor: VENDOR_REPORT_DESCRIPTOR"))
 
     def test_pairing_gestures_hold_for_five_seconds(self) -> None:
         report = read("src/report.rs")
