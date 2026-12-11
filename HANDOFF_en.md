@@ -1,6 +1,6 @@
 # NocFree Direct handoff
 
-Branch `direct-dongle`. Treat the worktree, tests and artifact hashes as authority. Never flash
+Branch `master` (`direct-dongle` merged). Treat the worktree, tests and artifact hashes as authority. Never flash
 without explicit user approval, and do not open serial ports of connected devices.
 
 ## Architecture
@@ -17,14 +17,11 @@ without explicit user approval, and do not open serial ports of connected device
 
 ## Open items and assumptions
 
-1. The required SoftDevice RAM was not measured on hardware. Halves use fewer links than the old
-   left. The dongle uses two central links, as the old left used one peripheral and one central.
-   `Softdevice::enable` panics when RAM is too small, and the panic handler reboots to the UF2
-   bootloader. If it happens, read the logged start address and lower RAM ORIGIN in `memory.x`
-   only for that binary.
+1. SoftDevice RAM fits: on 2026-12-11 all three binaries booted on hardware and both halves
+   connected to the dongle at the same time. The exact required RAM start was not read.
 2. VBUS means USB power, not USB enumeration. A charger on a half selects USB output.
-3. The right half now enters system off after 5 idle minutes using its key interrupt pin P0_05
-   as wake pin, like the left uses P0_31. Not checked on hardware.
+3. Each half enters system off after 5 idle minutes on battery, waking on its key interrupt pin
+   (right P0_05, left P0_31). Not yet checked on hardware.
 4. BLE frames carry no pointer data, so mouse keys work only on USB output.
 5. Advertising is staged (20 ms, 250 ms, 1 s). The dongle requests 7.5 ms, latency 30, 2 s timeout.
 6. Fn+Tab and Fn+Backspace type normally; the 5 s hold pairs and stops the key.
