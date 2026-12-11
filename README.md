@@ -15,7 +15,8 @@ remote `upstream`). Not an official NocFree release.
   feature report read back from all three parts on USB (left/right 100 %, charging).
 - Battery over BLE verified: with both halves unplugged the dongle feature report gave left/right
   100 %, not charging (read by battery-bar).
-- Not yet verified: percent calibration, Caps Lock input switching, deep sleep and wake, reconnect after sleep, long-run stability, battery life,
+- User verified Caps Lock input switching and no wireless drops in first use.
+- Not yet verified: percent calibration, deep sleep and wake, reconnect after sleep, long-run stability, battery life,
   desk-distance range, stale-key release on a dropped link.
 - macOS does not share Shift/Cmd between two USB keyboards. In wired mode (both halves on USB)
   cross-half modifiers need Karabiner-Elements, which merges devices into one virtual keyboard.
