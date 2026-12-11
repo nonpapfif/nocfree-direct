@@ -78,6 +78,7 @@ static ADV_RESTART: Signal<CriticalSectionRawMutex, ()> = Signal::new();
 static SUBSCRIBED: Signal<CriticalSectionRawMutex, ()> = Signal::new();
 static BATTERY_SUBSCRIBED: Signal<CriticalSectionRawMutex, ()> = Signal::new();
 static BATTERY_CHANGED: Signal<CriticalSectionRawMutex, ()> = Signal::new();
+static SAMPLING: AtomicBool = AtomicBool::new(false);
 static BATTERY: AtomicU8 = AtomicU8::new(UNKNOWN_PERCENT);
 static OWN_ROLE: AtomicU8 = AtomicU8::new(0);
 static ADV_EPOCH_MS: AtomicU32 = AtomicU32::new(0);
@@ -309,14 +310,17 @@ async fn notify_battery(connection: &nrf_softdevice::ble::Connection, server: &D
             let message = encode_message(percent);
             for _ in 0..NOTIFICATION_RETRIES {
                 match server.dongle.notify_battery(connection, &message) {
+                    Ok(()) => {
+                        last = Some((percent, now));
+                        break;
+                    }
                     Err(NotifyValueError::Disconnected) => return,
                     Err(NotifyValueError::Raw(RawError::Resources | RawError::Busy)) => {
                         Timer::after(Duration::from_millis(5)).await;
                     }
-                    _ => break,
+                    Err(_) => break,
                 }
             }
-            last = Some((percent, now));
         }
         select(
             BATTERY_CHANGED.wait(),
@@ -336,6 +340,7 @@ async fn sample_battery<I>(
 where
     I: Binding<interrupt::typelevel::SAADC, saadc::InterruptHandler>,
 {
+    SAMPLING.store(true, Ordering::Release);
     enable.set_high();
     let mut saadc = Saadc::new(
         adc.reborrow(),
@@ -353,6 +358,7 @@ where
     }
     drop(saadc);
     enable.set_low();
+    SAMPLING.store(false, Ordering::Release);
     percent_from_millivolts(filter.update(millivolts_from_sample((total / 8) as i16)))
 }
 
@@ -600,6 +606,7 @@ fn may_sleep(wake_pin: usize) -> bool {
         usb_power_detected(),
         pairing_window_open(),
         key_wake_ready(wake_pin),
+        SAMPLING.load(Ordering::Acquire),
     )
 }
 
