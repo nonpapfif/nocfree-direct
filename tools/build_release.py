@@ -107,7 +107,7 @@ def build_layout(layout: str, host: str, objcopy: Path, nrfutil: str) -> None:
     features = (
         "--no-default-features",
         "--features",
-        f"layout-{layout.lower()},backlight-perceptual",
+        f"layout-{layout.lower()}",
     )
     run("cargo", "test", "--target", host, "--package", "nocfree-and-rust", *features)
     run("cargo", "clippy", "--target", host, "--lib", *features, "--", "-D", "warnings")

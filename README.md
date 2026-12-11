@@ -21,7 +21,10 @@ profile switching.
     named `NocFree Direct Left` or `NocFree Direct Right`, with a CDC port for the 1200-baud
     bootloader touch. BLE is off.
   - USB power absent: the half is an encrypted, bonded BLE peripheral of the dongle at +8 dBm.
-    It sends absolute sequenced report frames (modifiers, NKRO bitmap, consumer). Its
+    It sends absolute sequenced report frames (modifiers, NKRO bitmap, consumer) only after the
+    dongle has enabled notifications, and resends a held frame every 200 ms. Connection: 7.5 ms
+    interval, latency 30, 2 s supervision timeout. Advertising: 20 ms for 10 s after a disconnect or
+    key press, then 250 ms for 50 s, then 1 s. Its
     advertisement carries the half role and whether it is in pairing mode.
   - Switching releases all keys on the output that was left.
 - The dongle is a BLE central with one link per role (left, right). It keeps the latest frame
@@ -33,7 +36,7 @@ profile switching.
 The dongle bonds one left and one right half. Hold `Fn+Tab` on the left or `Fn+Backspace` on
 the right for 5 seconds. That half clears its own bond and advertises in pairing mode (a
 never-paired half does this by itself). The dongle replaces the bond of that role only when
-the half advertises pairing mode. Pairing LED: the left blue LED blinks while pairing.
+the half advertises pairing mode. Pairing-mode advertising stops after 120 s; a key press restarts it. While pairing, the left blue LED (right red LED) blinks briefly once a second. All LEDs are otherwise off.
 
 ## Keys that stay half-local
 
@@ -42,15 +45,14 @@ the half advertises pairing mode. Pairing LED: the left blue LED blinks while pa
 | `Fn+Esc` (left) | restart this half |
 | `Fn+5` (left), `Fn+0` or `Fn+Delete` (right), held 3 s | this half to UF2 bootloader |
 | `Fn+F1..F12` | media, volume, brightness, Task View (left F3, F4), browser keys |
-| `Fn+F5`, `Fn+F6` (left) | backlight down and up |
-| `Fn+Tab` (left) | tap toggles backlight, hold 5 s pairs |
-| `Fn+Backspace` (right) | tap types Backspace, hold 5 s pairs |
+| `Fn+Tab` (left) | types Tab, hold 5 s pairs |
+| `Fn+Backspace` (right) | types Backspace, hold 5 s pairs |
 | Caps Lock hold 1 s (left) | layer 2 for left-half keys (arrows, Home, End, buttons) |
 
 Dropped with the split link: cross-half Fn combos, mouse movement and wheel on the right half
 while Caps is held on the left, OS mode switching (`Fn+M`, `Fn+N`), `Fn+1/2/3` profiles,
-the battery text (`Fn+I`), NocFree Link remapping, and backlight sync. Backlight is per half;
-only the left half has backlight keys.
+the battery text (`Fn+I`), NocFree Link remapping, battery sampling, and the backlight (pins are
+driven off).
 
 ## Build
 

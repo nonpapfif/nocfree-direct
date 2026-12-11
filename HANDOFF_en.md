@@ -26,8 +26,10 @@ without explicit user approval, and do not open serial ports of connected device
 3. The right half now enters system off after 5 idle minutes using its key interrupt pin P0_05
    as wake pin, like the left uses P0_31. Not checked on hardware.
 4. BLE frames carry no pointer data, so mouse keys work only on USB output.
-5. Advertising uses a fixed 20 ms interval and the connection is requested at 7.5 ms, latency 0.
-6. Fn+Backspace short tap types one Backspace on release and no longer auto-repeats.
+5. Advertising is staged (20 ms, 250 ms, 1 s). The dongle requests 7.5 ms, latency 30, 2 s timeout.
+6. Fn+Tab and Fn+Backspace type normally; the 5 s hold pairs and stops the key.
+7. Backlight (pin P0_20 low = off) and low-battery LED are gone, and battery sampling was removed.
+   Pin P0_20 is driven low as a plain output, assuming low means off as the old inverted PWM did.
 
 ## Regression invariants
 

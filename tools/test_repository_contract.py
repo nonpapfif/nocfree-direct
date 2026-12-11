@@ -5,6 +5,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 REMOVED_MODULES = (
+    "backlight",
+    "battery",
     "battery_ble",
     "battery_status",
     "battery_telemetry",
@@ -95,15 +97,17 @@ class RepositoryContractTests(unittest.TestCase):
         self.assertIn("cdc_recovery(cdc)", half)
         self.assertIn("OUTPUT.set_vbus(usb_power_detected())", half)
 
-    def test_half_ble_keeps_power_interval_latency_and_security(self) -> None:
+    def test_half_ble_keeps_power_latency_and_security(self) -> None:
         half = read("src/half.rs")
         protocol = read("src/dongle_protocol.rs")
         self.assertIn("tx_power: TxPower::Plus8dBm", half)
         self.assertIn("pub const TX_POWER_DBM: i8 = 8;", protocol)
         self.assertIn("sd_ble_gap_tx_power_set", half)
         self.assertIn("pub const CONNECTION_INTERVAL_UNITS: u16 = 6;", protocol)
-        self.assertIn("pub const CONNECTION_LATENCY: u16 = 0;", protocol)
-        self.assertIn("connection.request_security()", half)
+        self.assertIn("pub const CONNECTION_LATENCY: u16 = 30;", protocol)
+        self.assertNotIn("request_security", half)
+        self.assertIn("set_sys_attrs(&connection, None)", half)
+        self.assertIn("SUBSCRIBED.wait().await", half)
         self.assertIn("advertise_pairable", half)
         self.assertIn("role_data(role, pairing)", half)
         self.assertIn("PAIR_REQUEST", half)
@@ -114,8 +118,10 @@ class RepositoryContractTests(unittest.TestCase):
         self.assertIn("run_role(Role::Left)", dongle)
         self.assertIn("run_role(Role::Right)", dongle)
         self.assertIn("frames.clear(role)", dongle)
-        self.assertIn("link_action(", dongle)
+        self.assertIn("wanted_link(", dongle)
         self.assertIn("scan_config.window = scan_config.interval", dongle)
+        self.assertIn("config.scan_config.timeout = CONNECT_TIMEOUT_UNITS", dongle)
+        self.assertIn("run_expiry()", dongle)
         self.assertIn("data_rate() {\n            1200 =>", dongle)
         self.assertIn("reboot_to_bootloader()", dongle)
         self.assertIn("CdcAcmClass", dongle)
@@ -125,13 +131,14 @@ class RepositoryContractTests(unittest.TestCase):
         report = read("src/report.rs")
         keymap = read("src/keymap.rs")
         self.assertIn("pub const PAIR_HOLD_MS: u64 = 5_000;", report)
-        self.assertIn("Action::Key(0x2b) => Action::PairBacklight", keymap)
+        self.assertIn("Action::Key(0x2b) => Action::PairKey(0x2b)", keymap)
         self.assertIn("Action::Key(0x2a) => Action::PairKey(0x2a)", keymap)
 
     def test_firmware_uses_published_gpio_pins(self) -> None:
         half = read("src/half.rs")
-        for pin in ("P0_11", "P1_09", "P0_04", "P0_20"):
+        for pin in ("P0_11", "P1_09", "P0_20"):
             self.assertIn(f"peripherals.{pin}", half)
+        self.assertIn("Output::new(peripherals.P0_20, Level::Low", half)
         self.assertIn("Input::new(peripherals.P0_31, Pull::Up)", half)
         self.assertIn("Output::new(peripherals.P0_05, Level::Low", half)
         self.assertIn("Flex::new(peripherals.P0_09)", half)
@@ -165,7 +172,7 @@ class RepositoryContractTests(unittest.TestCase):
             self.assertIn(f"layout-{layout} = []", cargo)
             self.assertTrue((ROOT / "src" / "keymap" / f"{layout}.rs").is_file())
             self.assertIn(f"mod {layout};", selector)
-        self.assertIn('default = ["layout-ansi", "backlight-perceptual"]', cargo)
+        self.assertIn('default = ["layout-ansi"]', cargo)
 
     def test_build_script_writes_the_three_direct_artifacts(self) -> None:
         builder = read("tools/build_release.py")
