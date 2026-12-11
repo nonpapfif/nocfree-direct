@@ -49,7 +49,7 @@ use crate::platform::{
     usb_power_detected,
 };
 use crate::power_policy::{DEEP_SLEEP_PREP_MS, DEEP_SLEEP_SECS, should_system_off};
-use crate::report::{Command, ReportEngine, usage_report};
+use crate::report::{Command, ReportEngine};
 use crate::scanner::{Half, half_snapshot};
 use crate::status_led::{LED_TICK_MS, pairing_led_on};
 use crate::usb_descriptor::{
@@ -86,7 +86,6 @@ static BONDS: BondStore<1> = BondStore::new();
 static PAIRING: AtomicBool = AtomicBool::new(false);
 static SECURITY: SlotSecurity<1> = SlotSecurity::new(&BONDS, 0, &PAIRING);
 static POWER_ACTIVITY: Signal<CriticalSectionRawMutex, ()> = Signal::new();
-static KEY_TAP: Signal<CriticalSectionRawMutex, u8> = Signal::new();
 
 fn restart_advertising() {
     ADV_EPOCH_MS.store(Instant::now().as_millis() as u32, Ordering::Release);
@@ -139,7 +138,6 @@ fn apply_snapshot(engine: &mut ReportEngine, half: Half, pressed: u64) {
             Command::Reset => reboot_application(),
             Command::Boot => reboot_to_bootloader(),
             Command::Pair => PAIR_REQUEST.signal(()),
-            Command::KeyTap(key) => KEY_TAP.signal(key),
             Command::None => {}
         }
     }
@@ -636,18 +634,6 @@ async fn run_deep_sleep(wake_pin: usize) -> ! {
     }
 }
 
-async fn run_key_tap_output() -> ! {
-    loop {
-        OUTPUT.send_transient(ReportFrame {
-            keyboard: usage_report(KEY_TAP.wait().await, 0),
-            ..ReportFrame::EMPTY
-        });
-        Timer::after(Duration::from_millis(8)).await;
-        OUTPUT.send_transient(ReportFrame::EMPTY);
-        OUTPUT.republish();
-    }
-}
-
 pub async fn run<I>(half: Half, irqs: I)
 where
     I: Binding<interrupt::typelevel::USBD, usb::InterruptHandler<USBD>>
@@ -799,10 +785,7 @@ where
                 run_status_leds(red_status, blue_status),
                 run_deep_sleep(wake_pin),
             ),
-            join(
-                run_key_tap_output(),
-                run_battery(irqs, peripherals.SAADC, peripherals.P0_04, battery_enable),
-            ),
+            run_battery(irqs, peripherals.SAADC, peripherals.P0_04, battery_enable),
         ),
     )
     .await;

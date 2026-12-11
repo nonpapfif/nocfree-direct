@@ -10,7 +10,6 @@ pub const KEY_BITMAP_BYTES: usize = KEY_BITMAP_BITS.div_ceil(8) as usize;
 pub const KEYBOARD_REPORT_BYTES: usize = 2 + KEY_BITMAP_BYTES;
 pub const DFU_HOLD_MS: u64 = 3_000;
 pub const PAIR_HOLD_MS: u64 = 5_000;
-pub const CAPS_TAPPING_TERM_MS: u64 = 1_000;
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 #[repr(C)]
@@ -90,7 +89,6 @@ pub enum Command {
     Reset,
     Boot,
     Pair,
-    KeyTap(u8),
 }
 
 impl Command {
@@ -137,7 +135,6 @@ pub struct ReportEngine {
     pointer: PointerReport,
     pressed_at: [u64; KEY_COUNT],
     hold_triggered: u128,
-    caps_layer_held: u128,
 }
 
 impl Default for ReportEngine {
@@ -151,7 +148,6 @@ impl Default for ReportEngine {
             pointer: PointerReport::default(),
             pressed_at: [0; KEY_COUNT],
             hold_triggered: 0,
-            caps_layer_held: 0,
         }
     }
 }
@@ -194,10 +190,6 @@ impl ReportEngine {
             match action {
                 Action::Fn => active_layer = active_layer.max(1),
                 Action::LayerMomentary(layer) => active_layer = active_layer.max(layer),
-                Action::CapsLayer { layer, .. } if self.caps_layer_should_hold(raw, now_ms) => {
-                    self.caps_layer_held |= 1_u128 << raw;
-                    active_layer = active_layer.max(layer);
-                }
                 _ => {}
             }
         }
@@ -216,25 +208,17 @@ impl ReportEngine {
                 continue;
             }
             if snapshot & bit == 0 {
-                let caps_layer_held = self.caps_layer_should_hold(raw, now_ms);
                 if self.hold_triggered & bit == 0 {
                     let held_ms = now_ms.saturating_sub(self.pressed_at[raw]);
-                    push(match self.assigned[raw] {
-                        Action::CapsLayer { tap, .. } if !caps_layer_held => Command::KeyTap(tap),
-                        action => Command::held(action, held_ms),
-                    });
+                    push(Command::held(self.assigned[raw], held_ms));
                 }
                 self.assigned[raw] = Action::Transparent;
                 self.hold_triggered &= !bit;
-                self.caps_layer_held &= !bit;
                 continue;
             }
 
             let base = resolve(0, raw);
-            let mut action = if matches!(
-                base,
-                Action::Fn | Action::LayerMomentary(_) | Action::CapsLayer { .. }
-            ) {
+            let mut action = if matches!(base, Action::Fn | Action::LayerMomentary(_)) {
                 base
             } else if active_layer != 0 {
                 match resolve(active_layer, raw) {
@@ -326,21 +310,12 @@ impl ReportEngine {
         self.consumer = consumer;
         self.pointer = pointer;
     }
-
-    fn caps_layer_should_hold(&self, raw: usize, now_ms: u64) -> bool {
-        let bit = 1_u128 << raw;
-        self.snapshot & bit != 0
-            && (self.caps_layer_held & bit != 0
-                || now_ms.saturating_sub(self.pressed_at[raw]) >= CAPS_TAPPING_TERM_MS)
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::keymap::{
-        LEFT_FN_RAW, LEFT_KEY_COUNT, RIGHT_FN_RAW, base_action, function_action, layer2_action,
-    };
+    use crate::keymap::{LEFT_FN_RAW, LEFT_KEY_COUNT, RIGHT_FN_RAW, base_action, function_action};
     use crate::scanner::{Half, half_snapshot};
 
     fn key_is_set(report: &KeyboardReport, usage: u8) -> bool {
@@ -512,229 +487,18 @@ mod tests {
         assert_eq!(usage_report(0x03, 0), KeyboardReport::default());
     }
 
-    fn caps_layer_action(layer: u8, raw: usize, caps_lock: usize) -> Action {
-        if raw == caps_lock && layer <= 1 {
-            Action::CapsLayer {
-                tap: 0x39,
-                layer: 2,
-            }
-        } else if layer == 0 {
-            base_action(raw)
-        } else if layer == 2 {
-            layer2_action(raw)
-        } else {
-            Action::Transparent
-        }
-    }
-
     #[test]
-    fn caps_hold_layer2_taps_caps_lock_and_activates_after_term() {
-        let caps_lock = raw_with_base(Action::Key(0x39));
-        let a = raw_with_base(Action::Key(0x04));
+    fn caps_lock_press_emits_its_usage_in_the_same_snapshot() {
+        let caps = raw_with_base(Action::Key(0x39));
         let mut engine = ReportEngine::default();
-
-        assert!(
-            engine
-                .apply_snapshot_with_at(1_u128 << caps_lock, 0, |layer, raw| {
-                    caps_layer_action(layer, raw, caps_lock)
-                })
-                .commands()
-                .is_empty()
-        );
-        assert_eq!(
-            engine
-                .apply_snapshot_with_at(0, CAPS_TAPPING_TERM_MS - 1, |layer, raw| {
-                    caps_layer_action(layer, raw, caps_lock)
-                })
-                .commands(),
-            &[Command::KeyTap(0x39)]
-        );
-
-        let mut engine = ReportEngine::default();
-        engine.apply_snapshot_with_at(1_u128 << caps_lock, 0, |layer, raw| {
-            caps_layer_action(layer, raw, caps_lock)
-        });
-        let effects = engine.apply_snapshot_with_at(
-            (1_u128 << caps_lock) | (1_u128 << a),
-            CAPS_TAPPING_TERM_MS,
-            |layer, raw| caps_layer_action(layer, raw, caps_lock),
-        );
-        assert!(key_is_set(&effects.keyboard, 0x50));
-        assert!(effects.commands().is_empty());
-        let effects =
-            engine.apply_snapshot_with_at(1_u128 << a, CAPS_TAPPING_TERM_MS + 1, |layer, raw| {
-                caps_layer_action(layer, raw, caps_lock)
-            });
-        assert!(key_is_set(&effects.keyboard, 0x50));
-        assert!(effects.commands().is_empty());
-    }
-
-    #[test]
-    fn caps_hold_layer2_requires_one_second_on_every_press() {
-        let caps_lock = raw_with_base(Action::Key(0x39));
-        let i = raw_with_base(Action::Key(0x0c));
-        let caps = 1_u128 << caps_lock;
-        let keys = caps | (1_u128 << i);
-        let resolve = |layer, raw| caps_layer_action(layer, raw, caps_lock);
-        let mut engine = ReportEngine::default();
-
-        for start in [10_000, 20_000] {
-            // Uptime and other keys must not turn a short Caps Lock press into a hold.
-            let effects = engine.apply_snapshot_with_at(keys, start, resolve);
-            assert!(key_is_set(&effects.keyboard, 0x0c));
-            assert_eq!(effects.pointer, PointerReport::default());
-            engine.apply_snapshot_with_at(caps, start + 1, resolve);
-            let effects = engine.apply_snapshot_with_at(keys, start + 999, resolve);
-            assert!(key_is_set(&effects.keyboard, 0x0c));
-            assert_eq!(effects.pointer, PointerReport::default());
-            assert_eq!(
-                engine
-                    .apply_snapshot_with_at(0, start + 999, resolve)
-                    .commands(),
-                &[Command::KeyTap(0x39)]
-            );
-        }
-
-        engine.apply_snapshot_with_at(caps, 30_000, resolve);
-        let effects = engine.apply_snapshot_with_at(keys, 31_000, resolve);
-        assert_eq!(effects.pointer.y, -8);
-        assert!(!key_is_set(&effects.keyboard, 0x0c));
-        assert!(
-            engine
-                .apply_snapshot_with_at(0, 31_001, resolve)
-                .commands()
-                .is_empty()
-        );
-        let effects = engine.apply_snapshot_with_at(1_u128 << i, 31_002, resolve);
-        assert!(key_is_set(&effects.keyboard, 0x0c));
-        assert_eq!(effects.pointer, PointerReport::default());
-    }
-
-    #[test]
-    fn caps_hold_layer2_release_after_one_second_does_not_tap_without_a_tick() {
-        let caps_lock = raw_with_base(Action::Key(0x39));
-        for elapsed in [1_000, 1_500] {
-            let mut engine = ReportEngine::default();
-            let resolve = |layer, raw| caps_layer_action(layer, raw, caps_lock);
-            engine.apply_snapshot_with_at(1_u128 << caps_lock, 10_000, resolve);
-            assert!(
-                engine
-                    .apply_snapshot_with_at(0, 10_000 + elapsed, resolve)
-                    .commands()
-                    .is_empty()
-            );
-        }
-    }
-
-    #[test]
-    fn caps_hold_layer2_maps_browser_navigation() {
-        let caps_lock = raw_with_base(Action::Key(0x39));
-        let q = raw_with_base(Action::Key(0x14));
-        let z = raw_with_base(Action::Key(0x1d));
-        let mut engine = ReportEngine::default();
-        engine.apply_snapshot_with_at(1_u128 << caps_lock, 0, |layer, raw| {
-            caps_layer_action(layer, raw, caps_lock)
-        });
-        let effects = engine.apply_snapshot_with_at(
-            (1_u128 << caps_lock) | (1_u128 << q),
-            CAPS_TAPPING_TERM_MS,
-            |layer, raw| caps_layer_action(layer, raw, caps_lock),
-        );
-        assert_eq!(effects.consumer, 0x0224);
-
-        let mut engine = ReportEngine::default();
-        engine.apply_snapshot_with_at(1_u128 << caps_lock, 0, |layer, raw| {
-            caps_layer_action(layer, raw, caps_lock)
-        });
-        let effects = engine.apply_snapshot_with_at(
-            (1_u128 << caps_lock) | (1_u128 << z),
-            CAPS_TAPPING_TERM_MS,
-            |layer, raw| caps_layer_action(layer, raw, caps_lock),
-        );
-        assert!(key_is_set(&effects.keyboard, 0x4b));
-    }
-
-    #[test]
-    fn caps_hold_layer2_moves_scrolls_and_clicks() {
-        let caps_lock = raw_with_base(Action::Key(0x39));
-        let i = raw_with_base(Action::Key(0x0c));
-        let j = raw_with_base(Action::Key(0x0d));
-        let u = raw_with_base(Action::Key(0x18));
-        let m = raw_with_base(Action::Key(0x10));
-        let c = raw_with_base(Action::Key(0x06));
-        let v = raw_with_base(Action::Key(0x19));
-        let b = raw_with_base(Action::Key(0x05));
-        let mut engine = ReportEngine::default();
-        engine.apply_snapshot_with_at(1_u128 << caps_lock, 0, |layer, raw| {
-            caps_layer_action(layer, raw, caps_lock)
-        });
-        let effects = engine.apply_snapshot_with_at(
-            (1_u128 << caps_lock) | (1_u128 << i),
-            CAPS_TAPPING_TERM_MS,
-            |layer, raw| caps_layer_action(layer, raw, caps_lock),
-        );
-        assert_eq!(
-            effects.pointer,
-            PointerReport {
-                buttons: 0,
-                x: 0,
-                y: -8,
-                wheel: 0
-            }
-        );
-        assert!(effects.pointer_changed);
-        assert!(
-            engine
-                .apply_snapshot_with_at(
-                    (1_u128 << caps_lock) | (1_u128 << i),
-                    CAPS_TAPPING_TERM_MS + 20,
-                    |layer, raw| { caps_layer_action(layer, raw, caps_lock) }
-                )
-                .pointer_changed
-        );
-
-        let mut engine = ReportEngine::default();
-        engine.apply_snapshot_with_at(1_u128 << caps_lock, 0, |layer, raw| {
-            caps_layer_action(layer, raw, caps_lock)
-        });
-        let effects = engine.apply_snapshot_with_at(
-            (1_u128 << caps_lock) | (1_u128 << j) | (1_u128 << c),
-            CAPS_TAPPING_TERM_MS,
-            |layer, raw| caps_layer_action(layer, raw, caps_lock),
-        );
-        assert_eq!(
-            effects.pointer,
-            PointerReport {
-                buttons: 1,
-                x: -8,
-                y: 0,
-                wheel: 0
-            }
-        );
-        for (raw, expected) in [(u, 1), (m, -1)] {
-            let mut engine = ReportEngine::default();
-            engine.apply_snapshot_with_at(1_u128 << caps_lock, 0, |layer, raw| {
-                caps_layer_action(layer, raw, caps_lock)
-            });
-            let effects = engine.apply_snapshot_with_at(
-                (1_u128 << caps_lock) | (1_u128 << raw),
-                CAPS_TAPPING_TERM_MS,
-                |layer, raw| caps_layer_action(layer, raw, caps_lock),
-            );
-            assert_eq!(effects.pointer.wheel, expected);
-        }
-        for (raw, expected) in [(c, 1), (v, 2), (b, 4)] {
-            let mut engine = ReportEngine::default();
-            engine.apply_snapshot_with_at(1_u128 << caps_lock, 0, |layer, raw| {
-                caps_layer_action(layer, raw, caps_lock)
-            });
-            let effects = engine.apply_snapshot_with_at(
-                (1_u128 << caps_lock) | (1_u128 << raw),
-                CAPS_TAPPING_TERM_MS,
-                |layer, raw| caps_layer_action(layer, raw, caps_lock),
-            );
-            assert_eq!(effects.pointer.buttons, expected);
-        }
+        let down = engine.apply_snapshot_at(1_u128 << caps, 1_000_000);
+        assert!(key_is_set(&down.keyboard, 0x39));
+        assert!(down.keyboard_changed);
+        assert!(down.commands().is_empty());
+        let up = engine.apply_snapshot_at(0, 1_000_020);
+        assert!(!key_is_set(&up.keyboard, 0x39));
+        assert!(up.keyboard_changed);
+        assert!(up.commands().is_empty());
     }
 
     #[test]

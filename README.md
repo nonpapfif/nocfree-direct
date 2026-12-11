@@ -57,10 +57,10 @@ the half advertises pairing mode. Pairing-mode advertising stops after 120 s; a 
 | `Fn+F1..F12` | media, volume, brightness, Task View (left F3, F4), browser keys |
 | `Fn+Tab` (left) | types Tab, hold 5 s pairs |
 | `Fn+Backspace` (right) | types Backspace, hold 5 s pairs |
-| Caps Lock hold 1 s (left) | layer 2 for left-half keys (arrows, Home, End, buttons) |
+| Caps Lock (left) | plain key: Caps Lock down on press, up on release, no tap-hold |
 
-Dropped with the split link: cross-half Fn combos, mouse movement and wheel on the right half
-while Caps is held on the left, OS mode switching (`Fn+M`, `Fn+N`), `Fn+1/2/3` profiles,
+Dropped: cross-half Fn combos, the Caps hold layer (arrows, Home, End, mouse movement, wheel and
+buttons), OS mode switching (`Fn+M`, `Fn+N`), `Fn+1/2/3` profiles,
 the battery text (`Fn+I`), NocFree Link remapping, and the backlight (pins are driven off).
 Battery percent is reported to host apps only (see Battery report).
 
