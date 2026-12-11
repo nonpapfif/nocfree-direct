@@ -116,9 +116,9 @@ def build_layout(layout: str, host: str, objcopy: Path, nrfutil: str) -> None:
     print(f"NocFree Direct {layout} release verification passed", flush=True)
 
 
-def build_dongle(objcopy: Path) -> None:
+def build_dongle(objcopy: Path, nrfutil: str) -> None:
     features = ("--no-default-features", "--features", "layout-jis")
-    build_binary("dongle", features, objcopy, dongle_uf2_path(), None)
+    build_binary("dongle", features, objcopy, dongle_uf2_path(), nrfutil)
     print("NocFree Direct dongle release verification passed", flush=True)
 
 
@@ -153,7 +153,7 @@ def main() -> None:
     objcopy = llvm_objcopy()
     build_layout(arguments.layout, host, objcopy, nrfutil)
     if arguments.dongle:
-        build_dongle(objcopy)
+        build_dongle(objcopy, nrfutil)
     run(
         sys.executable,
         "-B",
