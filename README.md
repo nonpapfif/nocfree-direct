@@ -8,10 +8,10 @@ remote `upstream`). Not an official NocFree release.
 ## Status
 
 - Project: active. Work branch `direct-dongle`, merged to `master`.
-- 2026-12-11: left, right and dongle flashed from commit `286ebec` artifacts on one ANSI set
+- 2026-12-11: left, right and dongle flashed from commit `ed0da32` artifacts on one ANSI set
   (macOS). Verified by the user: wired typing on each half, wireless first-time pairing of both
   halves to the dongle, typing and cross-half Cmd/Shift through the dongle.
-- 2026-12-11 later: all three reflashed from `f11a1de` (battery report, plain Caps Lock). The
+- 2026-12-11 later: all three reflashed from `859c261` (battery report, plain Caps Lock). The
   feature report read back from all three parts on USB (left/right 100 %, charging).
 - Battery over BLE verified: with both halves unplugged the dongle feature report gave left/right
   100 %, not charging (read by battery-bar).
