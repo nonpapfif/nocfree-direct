@@ -51,14 +51,22 @@ class Uf2PackingTests(unittest.TestCase):
             validate_application(struct.pack("<2I", RAM_END, APP_BASE + 0x100))
 
 
+ARTIFACTS = ROOT / "target" / "release-artifacts"
+UF2_NAMES = (
+    "NocFreeDirect_ANSI_Left.uf2",
+    "NocFreeDirect_ANSI_Right.uf2",
+    "NocFreeDirect_Dongle.uf2",
+)
+
+
 class DfuPackageTests(unittest.TestCase):
     def test_serial_dfu_packages_contain_the_current_applications(self) -> None:
         for half in ("Left", "Right"):
-            binary = ROOT / "firmware" / f"NocFree_Rust_{half}.bin"
-            package = ROOT / "firmware" / f"NocFree_Rust_{half}_DFU.zip"
+            stem = f"NocFreeDirect_ANSI_{half}"
+            package = ARTIFACTS / f"{stem}_DFU.zip"
             with self.subTest(half=half), zipfile.ZipFile(package) as archive:
                 self.assertEqual(
-                    archive.read(f"NocFree_Rust_{half}.bin"), binary.read_bytes()
+                    archive.read(f"{stem}.bin"), (ARTIFACTS / f"{stem}.bin").read_bytes()
                 )
                 manifest = json.loads(archive.read("manifest.json"))["manifest"]
                 application = manifest["application"]["init_packet_data"]
@@ -67,46 +75,19 @@ class DfuPackageTests(unittest.TestCase):
                 self.assertEqual(application["softdevice_req"], [0xFFFE])
 
 
-class ExperimentalArtifactTests(unittest.TestCase):
-    def test_layout_uf2_pairs_stay_inside_the_application_partition(self) -> None:
-        directory = ROOT / "firmware" / "experimental"
-        paths = sorted(directory.glob("*.uf2"))
-        self.assertEqual(len(paths), 8)
-        for layout in ("ISO", "JIS"):
-            for half in ("Left", "Right"):
-                expected = (
-                    directory
-                    / f"NocFree_And_Rust_ZMK_Based_{layout}_Experimental_{half}.uf2"
-                )
-                self.assertIn(expected, paths)
-        for half in ("Left", "Right"):
-            self.assertIn(
-                directory
-                / f"NocFree_And_Rust_ZMK_Based_ANSI_Linear_Backlight_Experimental_{half}.uf2",
-                paths,
-            )
-            self.assertIn(
-                directory
-                / f"NocFree_And_Rust_ZMK_Based_KR_Linear_Backlight_Experimental_{half}.uf2",
-                paths,
-            )
-        for half in ("Left", "Right"):
-            verified = ROOT / "firmware" / f"NocFree_And_Rust_ZMK_Based_KR_{half}.uf2"
-            self.assertTrue(verified.is_file())
-        for path in paths:
-            with self.subTest(path=path.name):
-                image = UF2Image.load(path)
+class ArtifactTests(unittest.TestCase):
+    def test_firmware_directory_holds_exactly_the_direct_artifacts(self) -> None:
+        names = sorted(path.name for path in (ROOT / "firmware").iterdir())
+        self.assertEqual(names, sorted(UF2_NAMES))
+
+    def test_uf2_images_stay_inside_the_application_partition(self) -> None:
+        for name in UF2_NAMES:
+            with self.subTest(name=name):
+                image = UF2Image.load(ROOT / "firmware" / name)
                 addresses = sorted(image.blocks)
                 self.assertEqual(image.family_id, NRF52833_FAMILY_ID)
                 self.assertEqual(addresses[0], APP_BASE)
                 self.assertLessEqual(addresses[-1] + 256, APP_END)
-
-    def test_universal_dongle_stays_inside_the_application_partition(self) -> None:
-        image = UF2Image.load(ROOT / "firmware" / "NocFree_And_Rust_ZMK_Based_Dongle.uf2")
-        addresses = sorted(image.blocks)
-        self.assertEqual(image.family_id, NRF52833_FAMILY_ID)
-        self.assertEqual(addresses[0], APP_BASE)
-        self.assertLessEqual(addresses[-1] + 256, APP_END)
 
 
 if __name__ == "__main__":

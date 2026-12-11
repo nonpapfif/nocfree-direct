@@ -10,8 +10,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 ARM_TARGET = "thumbv7em-none-eabihf"
-LAYOUTS = ("ANSI", "ISO", "JIS", "KR")
-BACKLIGHT_CURVES = ("linear", "perceptual")
+LAYOUTS = ("ANSI",)
 
 
 def run(*command: str) -> None:
@@ -44,126 +43,22 @@ def llvm_objcopy() -> Path:
     return path
 
 
-def artifact_paths(
-    layout: str, half: str, backlight_curve: str = "perceptual"
-) -> tuple[Path, Path, Path]:
-    directory = ROOT / "firmware"
-    if layout in ("ANSI", "KR") and backlight_curve == "perceptual":
-        layout_prefix = "" if layout == "ANSI" else "KR_"
-        return (
-            directory / f"NocFree_Rust_{layout_prefix}{half}.bin",
-            directory / f"NocFree_And_Rust_ZMK_Based_{layout}_{half}.uf2",
-            directory / f"NocFree_Rust_{layout_prefix}{half}_DFU.zip",
-        )
-    directory /= "experimental"
-    if layout == "ANSI":
-        stem = f"NocFree_And_Rust_ZMK_Based_ANSI_Linear_Backlight_Experimental_{half}"
-    elif layout == "KR":
-        stem = f"NocFree_And_Rust_ZMK_Based_KR_Linear_Backlight_Experimental_{half}"
-    else:
-        stem = f"NocFree_And_Rust_ZMK_Based_{layout}_Experimental_{half}"
-    return (
-        directory / f"{stem}.bin",
-        directory / f"{stem}.uf2",
-        directory / f"{stem}_DFU.zip",
-    )
+ARTIFACT_DIRECTORY = ROOT / "target" / "release-artifacts"
+FIRMWARE_DIRECTORY = ROOT / "firmware"
+HALVES = (("left", "Left"), ("right", "Right"))
+
+
+def uf2_path(layout: str, half: str) -> Path:
+    return FIRMWARE_DIRECTORY / f"NocFreeDirect_{layout}_{half}.uf2"
 
 
 def dongle_uf2_path() -> Path:
-    return ROOT / "firmware" / "NocFree_And_Rust_ZMK_Based_Dongle.uf2"
+    return FIRMWARE_DIRECTORY / "NocFreeDirect_Dongle.uf2"
 
 
-def build_layout(
-    layout: str,
-    host: str,
-    objcopy: Path,
-    nrfutil: str,
-    backlight_curve: str = "perceptual",
+def build_binary(
+    binary: str, features: tuple[str, ...], objcopy: Path, uf2: Path, nrfutil: str | None
 ) -> None:
-    selected_features = [f"layout-{layout.lower()}"]
-    if backlight_curve == "perceptual":
-        selected_features.append("backlight-perceptual")
-    features = (
-        "--no-default-features",
-        "--features",
-        ",".join(selected_features),
-    )
-    run(
-        "cargo",
-        "test",
-        "--target",
-        host,
-        "--package",
-        "nocfree-and-rust",
-        *features,
-    )
-    run("cargo", "clippy", "--target", host, "--lib", *features, "--", "-D", "warnings")
-
-    target_directory = ROOT / "target" / ARM_TARGET / "release"
-    for binary, half in (("central", "Left"), ("right", "Right")):
-        run(
-            "cargo",
-            "clippy",
-            "--release",
-            "--target",
-            ARM_TARGET,
-            "--bin",
-            binary,
-            *features,
-            "--",
-            "-D",
-            "warnings",
-        )
-        run(
-            "cargo",
-            "build",
-            "--release",
-            "--target",
-            ARM_TARGET,
-            "--bin",
-            binary,
-            *features,
-        )
-
-        elf = target_directory / binary
-        binary_path, uf2_path, dfu_path = artifact_paths(layout, half, backlight_curve)
-        binary_path.parent.mkdir(parents=True, exist_ok=True)
-        run(str(objcopy), "-O", "binary", str(elf), str(binary_path))
-        run(
-            sys.executable,
-            "-B",
-            str(ROOT / "tools" / "nocfree_uf2.py"),
-            str(binary_path),
-            str(uf2_path),
-        )
-        dfu_path.unlink(missing_ok=True)
-        run(
-            nrfutil,
-            "dfu",
-            "genpkg",
-            "--application",
-            str(binary_path),
-            "--dev-type",
-            "82",
-            "--dfu-ver",
-            "0.5",
-            "--sd-req",
-            "0xFFFE",
-            str(dfu_path),
-        )
-    curve_label = (
-        "" if backlight_curve == "perceptual" else " linear backlight comparison"
-    )
-    print(f"NocFree {layout}{curve_label} release verification passed", flush=True)
-
-
-def build_dongle(objcopy: Path) -> None:
-    selected_features = ["layout-jis"]
-    features = (
-        "--no-default-features",
-        "--features",
-        ",".join(selected_features),
-    )
     run(
         "cargo",
         "clippy",
@@ -171,55 +66,73 @@ def build_dongle(objcopy: Path) -> None:
         "--target",
         ARM_TARGET,
         "--bin",
-        "dongle",
+        binary,
         *features,
         "--",
         "-D",
         "warnings",
     )
-    run(
-        "cargo",
-        "build",
-        "--release",
-        "--target",
-        ARM_TARGET,
-        "--bin",
-        "dongle",
-        *features,
-    )
-    elf = ROOT / "target" / ARM_TARGET / "release" / "dongle"
-    binary = ROOT / "target" / ARM_TARGET / "release" / "dongle.bin"
-    uf2 = dongle_uf2_path()
+    run("cargo", "build", "--release", "--target", ARM_TARGET, "--bin", binary, *features)
+    ARTIFACT_DIRECTORY.mkdir(parents=True, exist_ok=True)
     uf2.parent.mkdir(parents=True, exist_ok=True)
-    run(str(objcopy), "-O", "binary", str(elf), str(binary))
+    application = ARTIFACT_DIRECTORY / f"{uf2.stem}.bin"
     run(
-        sys.executable,
-        "-B",
-        str(ROOT / "tools" / "nocfree_uf2.py"),
-        str(binary),
-        str(uf2),
+        str(objcopy),
+        "-O",
+        "binary",
+        str(ROOT / "target" / ARM_TARGET / "release" / binary),
+        str(application),
     )
-    print("NocFree universal dongle release verification passed", flush=True)
+    run(sys.executable, "-B", str(ROOT / "tools" / "nocfree_uf2.py"), str(application), str(uf2))
+    if nrfutil is not None:
+        package = ARTIFACT_DIRECTORY / f"{uf2.stem}_DFU.zip"
+        package.unlink(missing_ok=True)
+        run(
+            nrfutil,
+            "dfu",
+            "genpkg",
+            "--application",
+            str(application),
+            "--dev-type",
+            "82",
+            "--dfu-ver",
+            "0.5",
+            "--sd-req",
+            "0xFFFE",
+            str(package),
+        )
+
+
+def build_layout(layout: str, host: str, objcopy: Path, nrfutil: str) -> None:
+    features = (
+        "--no-default-features",
+        "--features",
+        f"layout-{layout.lower()},backlight-perceptual",
+    )
+    run("cargo", "test", "--target", host, "--package", "nocfree-and-rust", *features)
+    run("cargo", "clippy", "--target", host, "--lib", *features, "--", "-D", "warnings")
+    for binary, half in HALVES:
+        build_binary(binary, features, objcopy, uf2_path(layout, half), nrfutil)
+    print(f"NocFree Direct {layout} release verification passed", flush=True)
+
+
+def build_dongle(objcopy: Path) -> None:
+    features = ("--no-default-features", "--features", "layout-jis")
+    build_binary("dongle", features, objcopy, dongle_uf2_path(), None)
+    print("NocFree Direct dongle release verification passed", flush=True)
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(
-        description="Build and verify NocFree firmware on Windows, macOS, or Linux"
+        description="Build and verify NocFree Direct firmware on Windows, macOS, or Linux"
     )
-    selection = parser.add_mutually_exclusive_group()
-    selection.add_argument("--layout", choices=LAYOUTS, default="ANSI")
-    selection.add_argument("--all-layouts", action="store_true")
-    parser.add_argument("--backlight-curve", choices=BACKLIGHT_CURVES)
+    parser.add_argument("--layout", choices=LAYOUTS, default="ANSI")
     parser.add_argument(
         "--dongle",
         action="store_true",
-        help="also build the universal USB dongle UF2",
+        help="also build the USB dongle UF2",
     )
     arguments = parser.parse_args()
-    if arguments.backlight_curve == "perceptual" and (
-        arguments.all_layouts or arguments.layout != "ANSI"
-    ):
-        parser.error("the perceptual backlight is available only for ANSI")
 
     for command in ("cargo", "rustc"):
         if shutil.which(command) is None:
@@ -238,12 +151,7 @@ def main() -> None:
     run("cargo", "fmt", "--package", "nocfree-and-rust", "--", "--check")
     host = rust_host()
     objcopy = llvm_objcopy()
-    layouts = LAYOUTS if arguments.all_layouts else (arguments.layout,)
-    for layout in layouts:
-        backlight_curve = arguments.backlight_curve
-        if backlight_curve is None:
-            backlight_curve = "perceptual" if layout == "ANSI" else "linear"
-        build_layout(layout, host, objcopy, nrfutil, backlight_curve)
+    build_layout(arguments.layout, host, objcopy, nrfutil)
     if arguments.dongle:
         build_dongle(objcopy)
     run(
@@ -257,8 +165,6 @@ def main() -> None:
         "-p",
         "test_*.py",
     )
-    if arguments.all_layouts:
-        print("NocFree all-layout release verification passed")
 
 
 if __name__ == "__main__":

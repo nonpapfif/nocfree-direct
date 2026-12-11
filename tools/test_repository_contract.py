@@ -1,8 +1,24 @@
+import re
 import unittest
 from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
+REMOVED_MODULES = (
+    "battery_ble",
+    "battery_status",
+    "battery_telemetry",
+    "battery_tracking",
+    "battery_usb",
+    "ble_hid",
+    "dongle_battery",
+    "link_keymap",
+    "link_protocol",
+    "link_usb",
+    "split_ble",
+    "split_diagnostics",
+    "split_protocol",
+)
 
 
 def read(relative: str) -> str:
@@ -10,51 +26,31 @@ def read(relative: str) -> str:
 
 
 class RepositoryContractTests(unittest.TestCase):
-    def test_host_input_waits_for_each_subscription_without_tearing_down_pairing(self) -> None:
-        hid = read("src/ble_hid.rs")
-        self.assertIn("raw::sd_ble_gatts_value_get(connection_handle, *handle", hid)
-        self.assertIn("keyboard_input.cccd_handle", hid)
-        self.assertIn("consumer_input.cccd_handle", hid)
-        self.assertIn("pointer_input.cccd_handle", hid)
-        central = read("src/bin/central.rs")
-        notify = central.split("async fn notify_ble_reports(", 1)[1].split("async fn notify_dongle_reports", 1)[0]
-        self.assertIn("server.hid.notification_mask(connection)", notify)
-        for bit in (1, 2, 4):
-            self.assertEqual(notify.count(f"subscriptions & {bit} != 0"), 2)
+    def test_binaries_are_left_right_and_dongle(self) -> None:
+        cargo = read("Cargo.toml")
+        self.assertEqual(
+            re.findall(r'\[\[bin\]\]\nname = "(\w+)"', cargo), ["left", "right", "dongle"]
+        )
+        for name in ("left", "right", "dongle"):
+            self.assertTrue((ROOT / "src" / "bin" / f"{name}.rs").is_file())
+        self.assertFalse((ROOT / "src" / "bin" / "central.rs").exists())
 
-    def test_host_pairing_services_gatt_before_encryption_is_ready(self) -> None:
-        central = read("src/bin/central.rs")
-        security = central.split("async fn wait_for_host_security(", 1)[1].split("async fn run_ble_host", 1)[0]
-        # SYS_ATTR_MISSING and deferred reads cannot wait for the security they help establish.
-        self.assertIn("gatt_server::run(connection, server,", security)
-        self.assertIn("select(", security)
-        self.assertIn("connection.security_mode()", security)
-        self.assertIn("OUTPUT.should_send_ble() && BONDS.is_pairing()", security)
-        self.assertIn("1_500", security)
-        self.assertIn("250", security)
-        self.assertEqual(central.count("wait_for_host_security(&connection, server).await"), 2)
-
-    def test_host_advertising_failures_leave_keys_usb_and_mode_changes_runnable(self) -> None:
-        central = read("src/bin/central.rs")
-        host = central.split("async fn run_ble_host(", 1)[1].split("fn set_right_clock", 1)[0]
-        self.assertEqual(host.count("retry_ble_advertising(error).await;"), 2)
-        self.assertNotIn("Either::First(Err(_)) => continue", host)
-        retry = central.split("async fn retry_ble_advertising(", 1)[1].split("async fn wait_for_security", 1)[0]
-        self.assertIn("Timer::after(Duration::from_millis(100)), wait_ble_event()", retry)
-        self.assertIn("apply_ble_event(event)", retry)
-        self.assertIn("SplitDiagnosticEvent::AdvertisingError", retry)
-        cleanup_paths = host.split("let event = match select3(")[1:]
-        self.assertEqual(len(cleanup_paths), 2)
-        for cleanup in cleanup_paths:
-            self.assertLess(
-                cleanup.index("disconnect_ble(&connection).await;"),
-                cleanup.index("if let Some(event) = event"),
-            )
+    def test_removed_modules_are_gone_and_unreferenced(self) -> None:
+        library = read("src/lib.rs")
+        for module in REMOVED_MODULES:
+            self.assertFalse((ROOT / "src" / f"{module}.rs").exists(), module)
+            self.assertNotIn(f"mod {module};", library)
+        for path in (ROOT / "src").rglob("*.rs"):
+            text = path.read_text(encoding="utf-8")
+            for module in REMOVED_MODULES:
+                self.assertNotIn(f"crate::{module}", text, path.name)
+                self.assertNotIn(f"nocfree_and_rust::{module}", text, path.name)
 
     def test_linker_and_storage_boundaries_preserve_factory_regions(self) -> None:
         memory = read("memory.x")
         records = read("src/bond_record.rs")
-        self.assertIn("ORIGIN = 0x00027000, LENGTH = 0x0003E000", memory)
+        self.assertIn("FLASH : ORIGIN = 0x00027000, LENGTH = 0x0003E000", memory)
+        self.assertIn("RAM : ORIGIN = 0x20010000, LENGTH = 0x00010000", memory)
         self.assertIn("pub const STORAGE_START: u32 = 0x65000", records)
         self.assertIn("pub const STORAGE_END: u32 = 0x6d000", records)
 
@@ -72,184 +68,127 @@ class RepositoryContractTests(unittest.TestCase):
         self.assertIn("rx_phys: raw::BLE_GAP_PHY_1MBPS as u8", gap)
         self.assertIn("tx_phys: raw::BLE_GAP_PHY_1MBPS as u8", gap)
 
-    def test_split_values_require_encryption(self) -> None:
-        split = read("src/split_ble.rs")
-        macro = read("vendor/nrf-softdevice-macro/src/lib.rs")
-        self.assertEqual(split.count('security = "justworks"'), 5)
-        self.assertIn("pub backlight: [u8; 4]", split)
-        self.assertIn("pub clock: [u8; CLOCK_BYTES]", split)
-        self.assertIn("Metadata::new(props)", macro)
-        self.assertIn(".security(#security_inner)", macro)
-
-    def test_split_central_has_an_smp_security_slot(self) -> None:
+    def test_softdevice_link_counts_are_per_binary(self) -> None:
         platform = read("src/platform.rs")
-        self.assertIn("central_sec_count: 1", platform)
-
-    def test_ble_reconnect_waits_for_disconnect_and_reports_keyboard_appearance(self) -> None:
-        central = read("src/bin/central.rs")
-        self.assertIn("static BLE_OUTPUT_CHANGED: Signal", central)
-        self.assertIn("async fn wait_ble_event() -> BleEvent", central)
-        self.assertIn("async fn wait_for_host_security", central)
-        self.assertIn("if !OUTPUT.should_send_ble()", central)
-        self.assertIn("disconnect_ble(&connection).await", central)
-        self.assertIn("while connection.handle().is_some()", central)
-        self.assertIn("interval: 32, // 20 ms while waiting for the selected host", central)
-        self.assertIn("raw::BLE_APPEARANCE_HID_KEYBOARD", central)
-        self.assertIn("raw::sd_ble_gap_appearance_set(KEYBOARD_APPEARANCE)", central)
-        self.assertIn("connection.request_security()", central)
-        self.assertIn("BONDS.restore_sys_attrs(&connection)", central)
-        self.assertIn("BONDS.capture_sys_attrs(&connection)", central)
-        self.assertIn("BONDS.selected_connectable()", central)
-        self.assertIn("BONDS.accepts_connection(&connection)", central)
-        self.assertIn("raw::sd_ble_gap_device_name_set", central)
-        self.assertIn('softdevice_config(b"NocFree 1")', central)
-
-        storage = read("src/bond_store.rs")
-        self.assertIn("pairing: AtomicBool", storage)
-        self.assertIn("self.pairing.store(false, Ordering::Release)", storage)
-        self.assertIn("None => self.pairing.load(Ordering::Acquire)", storage)
-        self.assertIn("peer.sys_attr_len != 0", storage)
-        self.assertIn("gatt_server::get_sys_attrs(connection, &mut peer.sys_attrs)", storage)
-        self.assertIn(
-            "(_, Action::OutputUsb | Action::OutputBle) => Action::Transparent",
-            storage,
+        self.assertIn("conn_count: links.peripheral + links.central", platform)
+        self.assertIn("event_length: links.event_length", platform)
+        self.assertIn("periph_role_count: links.peripheral", platform)
+        self.assertIn("central_role_count: links.central", platform)
+        self.assertRegex(
+            platform, r"HALF_LINKS: Links = Links \{\s+peripheral: 1,\s+central: 0,\s+event_length: 24,"
         )
-        self.assertLess(
-            central.index("BONDS.restore_sys_attrs(&connection)"),
-            central.index("notify_ble_reports(&connection, server)"),
+        self.assertRegex(
+            platform, r"DONGLE_LINKS: Links = Links \{\s+peripheral: 0,\s+central: 2,\s+event_length: 2,"
         )
+        self.assertIn("softdevice_config(device_name, HALF_LINKS)", read("src/half.rs"))
+        self.assertIn("DONGLE_LINKS", read("src/bin/dongle.rs"))
 
-        hid = read("src/ble_hid.rs")
-        self.assertIn("BleHidServerEvent::DongleSubscribed", hid)
+    def test_halves_share_one_runtime_and_enumerate_independently(self) -> None:
+        half = read("src/half.rs")
+        self.assertIn("half::run(Half::Left, Irqs)", read("src/bin/left.rs"))
+        self.assertIn("half::run(Half::Right, Irqs)", read("src/bin/right.rs"))
+        self.assertIn('"NocFree Direct Left"', half)
+        self.assertIn('"NocFree Direct Right"', half)
+        self.assertIn("Config::new(vendor_id, product_id)", half)
+        self.assertIn("HidWriter", half)
+        self.assertIn("CdcAcmClass", half)
+        self.assertIn("cdc_recovery(cdc)", half)
+        self.assertIn("OUTPUT.set_vbus(usb_power_detected())", half)
 
+    def test_half_ble_keeps_power_interval_latency_and_security(self) -> None:
+        half = read("src/half.rs")
+        protocol = read("src/dongle_protocol.rs")
+        self.assertIn("tx_power: TxPower::Plus8dBm", half)
+        self.assertIn("pub const TX_POWER_DBM: i8 = 8;", protocol)
+        self.assertIn("sd_ble_gap_tx_power_set", half)
+        self.assertIn("pub const CONNECTION_INTERVAL_UNITS: u16 = 6;", protocol)
+        self.assertIn("pub const CONNECTION_LATENCY: u16 = 0;", protocol)
+        self.assertIn("connection.request_security()", half)
+        self.assertIn("advertise_pairable", half)
+        self.assertIn("role_data(role, pairing)", half)
+        self.assertIn("PAIR_REQUEST", half)
+
+    def test_dongle_runs_one_link_per_role_and_keeps_cdc_recovery(self) -> None:
         dongle = read("src/bin/dongle.rs")
+        self.assertIn("BondStore<2>", dongle)
+        self.assertIn("run_role(Role::Left)", dongle)
+        self.assertIn("run_role(Role::Right)", dongle)
+        self.assertIn("frames.clear(role)", dongle)
+        self.assertIn("link_action(", dongle)
         self.assertIn("scan_config.window = scan_config.interval", dongle)
-
-    def test_only_left_and_dongle_expose_host_hid(self) -> None:
-        central = read("src/bin/central.rs")
-        right = read("src/bin/right.rs")
-        dongle = read("src/bin/dongle.rs")
-        self.assertIn("HidWriter", central)
-        self.assertNotIn("HidWriter", right)
-        self.assertIn("HidWriter", dongle)
-        self.assertIn("CdcAcmClass", central)
-        self.assertIn("CdcAcmClass", right)
+        self.assertIn("data_rate() {\n            1200 =>", dongle)
+        self.assertIn("reboot_to_bootloader()", dongle)
         self.assertIn("CdcAcmClass", dongle)
+        self.assertIn("HidWriter", dongle)
 
-    def test_left_exposes_nocfree_link_and_uses_its_persisted_keymap(self) -> None:
-        central = read("src/bin/central.rs")
-        cargo_config = read(".cargo/config.toml")
-        storage = read("src/bond_store.rs")
-        protocol = read("src/link_protocol.rs")
-        self.assertIn("Config::new(0x2886, 0x8029)", central)
-        self.assertIn("usb_config.product = Some(PRODUCT_NAME)", central)
-        self.assertIn("LinkUsbClass::new", central)
-        self.assertIn("BONDS.key_action(layer, raw)", central)
-        self.assertIn('EMBASSY_USB_MAX_INTERFACE_COUNT = "6"', cargo_config)
-        self.assertIn('EMBASSY_USB_MAX_HANDLER_COUNT = "6"', cargo_config)
-        self.assertIn("LINK_KEYMAP_PAGE", storage)
-        self.assertIn("const SET_HOTKEY: u8 = 52", protocol)
-        self.assertIn("const GET_TEXT: u8 = 49", protocol)
-
-    def test_layout_variants_are_explicit_and_separate(self) -> None:
-        cargo = read("Cargo.toml")
-        selector = read("src/keymap.rs")
-        build = read("tools/build_release.py")
-        for layout in ("ansi", "iso", "jis", "kr"):
-            self.assertIn(f"layout-{layout} = []", cargo)
-            self.assertTrue((ROOT / "src" / "keymap" / f"{layout}.rs").is_file())
-            self.assertIn(f'mod {layout};', selector)
-        self.assertIn('default = ["layout-ansi", "backlight-perceptual"]', cargo)
-        self.assertIn('(\"ANSI\", \"ISO\", \"JIS\", \"KR\")', build)
-        self.assertIn('layout in (\"ANSI\", \"KR\")', build)
-        self.assertIn('directory /= "experimental"', build)
-        self.assertIn("LAYOUT_ID", read("src/link_keymap.rs"))
-        self.assertIn("KEY_COUNT as u8", read("src/link_keymap.rs"))
-
-    def test_cross_half_updates_share_one_fifo(self) -> None:
-        central = read("src/bin/central.rs")
-        self.assertIn("static INPUT_STATE: KeyState<32>", central)
-        self.assertIn("INPUT_STATE.wait_changed(),", central)
-        self.assertIn("SnapshotOrderer::<32>::new()", central)
-        self.assertIn("source_micros: update.source_micros", central)
-        self.assertNotIn("LOCAL_STATE.wait_changed()", central)
-        self.assertNotIn("REMOTE_STATE.wait_changed()", central)
-
-    def test_split_clock_is_synced_before_ready_and_refreshed(self) -> None:
-        central = read("src/bin/central.rs")
-        right = read("src/bin/right.rs")
-        protocol = read("src/split_protocol.rs")
-        ready = central.index("SplitDiagnosticEvent::SplitReady")
-        initial_sync = central.index("synchronize_split_clock(&client).await", ready - 1_000)
-        self.assertLess(initial_sync, ready)
-        self.assertIn("CLOCK_SYNC_SAMPLES: usize = 3", protocol)
-        self.assertIn("CLOCK_SYNC_REFRESH_SECS: u64 = 60", protocol)
-        self.assertIn("Timer::after(Duration::from_secs(CLOCK_SYNC_REFRESH_SECS))", central)
-        self.assertIn("SplitServiceEvent::ClockWrite(request)", right)
-        self.assertIn("right_to_left_micros(frame.source_micros)", central)
-
-    def test_split_connection_uses_zmk_timing(self) -> None:
-        central = read("src/bin/central.rs")
-        right = read("src/bin/right.rs")
-        protocol = read("src/split_protocol.rs")
-        self.assertIn("pub const CONNECTION_INTERVAL_UNITS: u16 = 6", protocol)
-        self.assertIn("pub const CONNECTION_LATENCY: u16 = 30", protocol)
-        self.assertIn("pub const CONNECTION_TIMEOUT_UNITS: u16 = 400", protocol)
-        self.assertIn(
-            "connect_config.conn_params.min_conn_interval = CONNECTION_INTERVAL_UNITS",
-            central,
-        )
-        self.assertIn(
-            "connect_config.conn_params.max_conn_interval = CONNECTION_INTERVAL_UNITS",
-            central,
-        )
-        self.assertIn("att_mtu: Some(SPLIT_ATT_MTU)", central)
-        self.assertIn("AdvertisingStage::Fast", right)
-        self.assertIn("DISCONNECTED_KEY.wait()", right)
-        self.assertIn("tx_power: TxPower::Plus8dBm", right)
-        self.assertIn("set_connection_tx_power(&connection)", right)
+    def test_pairing_gestures_hold_for_five_seconds(self) -> None:
+        report = read("src/report.rs")
+        keymap = read("src/keymap.rs")
+        self.assertIn("pub const PAIR_HOLD_MS: u64 = 5_000;", report)
+        self.assertIn("Action::Key(0x2b) => Action::PairBacklight", keymap)
+        self.assertIn("Action::Key(0x2a) => Action::PairKey(0x2a)", keymap)
 
     def test_firmware_uses_published_gpio_pins(self) -> None:
-        central = read("src/bin/central.rs")
-        right = read("src/bin/right.rs")
-        for firmware in (central, right):
-            self.assertIn("peripherals.P0_11", firmware)
-            self.assertIn("peripherals.P1_09", firmware)
-            self.assertIn("peripherals.P0_04", firmware)
-            self.assertIn("peripherals.P0_20", firmware)
-        self.assertIn("Input::new(peripherals.P0_15, Pull::Up)", central)
-        self.assertIn("Input::new(peripherals.P0_17, Pull::Up)", central)
-        self.assertIn("peripherals.P0_05", central)
-        self.assertIn("Input::new(peripherals.P0_31, Pull::Up)", central)
-        self.assertIn("peripherals.P0_09", central)
-        self.assertIn("peripherals.P0_10", central)
-        self.assertNotIn("peripherals.P0_15", right)
-        self.assertIn("Input::new(peripherals.P0_05, Pull::Up)", right)
-        self.assertIn("peripherals.P0_17", right)
-        self.assertIn("peripherals.P0_31", right)
+        half = read("src/half.rs")
+        for pin in ("P0_11", "P1_09", "P0_04", "P0_20"):
+            self.assertIn(f"peripherals.{pin}", half)
+        self.assertIn("Input::new(peripherals.P0_31, Pull::Up)", half)
+        self.assertIn("Output::new(peripherals.P0_05, Level::Low", half)
+        self.assertIn("Flex::new(peripherals.P0_09)", half)
+        self.assertIn("peripherals.P0_10", half)
+        self.assertIn("Input::new(peripherals.P0_05, Pull::Up)", half)
+        self.assertIn("Output::new(peripherals.P0_31, Level::Low", half)
+        self.assertIn("Flex::new(peripherals.P0_17)", half)
 
     def test_scanner_retries_transient_expander_startup_failures(self) -> None:
-        # 이 테스트가 검증하는 시나리오: 확장기 초기화가 일시 실패해도 진단 후 backoff를 거쳐 계속 재시도한다.
-        # Given: 하드웨어 스캐너 구현을 읽는다.
         scanner = read("src/hardware_scanner.rs")
-
-        # When / Then: 성공할 때까지 반복하고 실패 경로에서 지연한 뒤 다시 시도한다.
-        self.assertIn("match expanders.configure_and_verify().await", scanner)
-        self.assertIn("SplitDiagnosticEvent::KeyScanConfigured", scanner)
+        self.assertIn("expanders.configure_and_verify().await.is_err()", scanner)
         self.assertIn("failure_backoff_ms(fail_streak)", scanner)
         self.assertIn("interrupt.wait_for_low()", scanner)
         self.assertIn("IDLE_SAFETY_SCAN_MS", scanner)
         self.assertNotIn("core::future::pending", scanner)
 
-    def test_both_halves_recover_i2c_before_starting_twim(self) -> None:
+    def test_halves_recover_i2c_before_starting_twim(self) -> None:
         scanner = read("src/hardware_scanner.rs")
         self.assertIn("for _ in 0..9", scanner)
         self.assertIn("sda.set_high()", scanner)
-        for path in ("src/bin/central.rs", "src/bin/right.rs"):
-            firmware = read(path)
-            recovery = firmware.index("hardware_scanner::recover_i2c_bus(")
-            twim = firmware.index("let twim = Twim::new(")
-            self.assertLess(recovery, twim)
+        half = read("src/half.rs")
+        self.assertLess(
+            half.index("hardware_scanner::recover_i2c_bus("),
+            half.index("let twim = Twim::new("),
+        )
+
+    def test_layout_variants_stay_explicit_and_separate(self) -> None:
+        cargo = read("Cargo.toml")
+        selector = read("src/keymap.rs")
+        for layout in ("ansi", "iso", "jis", "kr"):
+            self.assertIn(f"layout-{layout} = []", cargo)
+            self.assertTrue((ROOT / "src" / "keymap" / f"{layout}.rs").is_file())
+            self.assertIn(f"mod {layout};", selector)
+        self.assertIn('default = ["layout-ansi", "backlight-perceptual"]', cargo)
+
+    def test_build_script_writes_the_three_direct_artifacts(self) -> None:
+        builder = read("tools/build_release.py")
+        compile(builder, "tools/build_release.py", "exec")
+        self.assertIn('ARM_TARGET = "thumbv7em-none-eabihf"', builder)
+        self.assertIn('f"NocFreeDirect_{layout}_{half}.uf2"', builder)
+        self.assertIn('"NocFreeDirect_Dongle.uf2"', builder)
+        self.assertIn('("left", "Left"), ("right", "Right")', builder)
+        self.assertIn('"--dongle"', builder)
+        self.assertNotIn("central", builder)
+
+    def test_readme_names_artifacts_and_relative_links_exist(self) -> None:
+        readme = read("README.md")
+        for name in (
+            "NocFreeDirect_ANSI_Left.uf2",
+            "NocFreeDirect_ANSI_Right.uf2",
+            "NocFreeDirect_Dongle.uf2",
+            "build_release.py",
+        ):
+            self.assertIn(name, readme)
+        for target in re.findall(r"\[[^]]+\]\(([^)]+)\)", readme):
+            if "://" not in target and not target.startswith("#"):
+                self.assertTrue((ROOT / target).exists(), target)
 
 
 if __name__ == "__main__":

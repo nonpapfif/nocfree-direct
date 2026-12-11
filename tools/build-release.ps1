@@ -1,5 +1,5 @@
 param(
-    [ValidateSet('ANSI', 'ISO', 'JIS', 'KR')]
+    [ValidateSet('ANSI')]
     [string]$Layout = 'ANSI'
 )
 
