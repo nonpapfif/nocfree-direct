@@ -90,9 +90,6 @@ pub enum Command {
     Reset,
     Boot,
     Pair,
-    BacklightToggle,
-    BacklightDown,
-    BacklightUp,
     KeyTap(u8),
 }
 
@@ -100,8 +97,6 @@ impl Command {
     const fn from_action(action: Action) -> Self {
         match action {
             Action::Reset => Command::Reset,
-            Action::BacklightDown => Command::BacklightDown,
-            Action::BacklightUp => Command::BacklightUp,
             _ => Command::None,
         }
     }
@@ -109,16 +104,8 @@ impl Command {
     fn held(action: Action, held_ms: u64) -> Self {
         match action {
             Action::Boot if held_ms >= DFU_HOLD_MS => Command::Boot,
-            Action::PairBacklight | Action::PairKey(_) if held_ms >= PAIR_HOLD_MS => Command::Pair,
+            Action::PairKey(_) if held_ms >= PAIR_HOLD_MS => Command::Pair,
             _ => Command::None,
-        }
-    }
-
-    fn released(action: Action, held_ms: u64) -> Self {
-        match (Self::held(action, held_ms), action) {
-            (Command::None, Action::PairBacklight) => Command::BacklightToggle,
-            (Command::None, Action::PairKey(key)) => Command::KeyTap(key),
-            (command, _) => command,
         }
     }
 }
@@ -234,7 +221,7 @@ impl ReportEngine {
                     let held_ms = now_ms.saturating_sub(self.pressed_at[raw]);
                     push(match self.assigned[raw] {
                         Action::CapsLayer { tap, .. } if !caps_layer_held => Command::KeyTap(tap),
-                        action => Command::released(action, held_ms),
+                        action => Command::held(action, held_ms),
                     });
                 }
                 self.assigned[raw] = Action::Transparent;
@@ -305,7 +292,14 @@ impl ReportEngine {
             if self.snapshot & (1_u128 << raw) == 0 {
                 continue;
             }
-            match self.assigned[raw] {
+            let action = match self.assigned[raw] {
+                Action::PairKey(_) if self.hold_triggered & (1_u128 << raw) != 0 => {
+                    Action::NoAction
+                }
+                Action::PairKey(usage) => Action::Key(usage),
+                action => action,
+            };
+            match action {
                 Action::Key(usage @ 0xe0..=0xe7) => keyboard.modifiers |= 1 << (usage - 0xe0),
                 Action::Key(usage @ FIRST_BITMAP_USAGE..=LAST_BITMAP_USAGE) => {
                     let index = (usage - FIRST_BITMAP_USAGE) as usize;
@@ -444,16 +438,17 @@ mod tests {
     }
 
     #[test]
-    fn left_pair_gesture_is_fn_tab_held_five_seconds_and_tap_toggles_backlight() {
+    fn left_pair_gesture_is_fn_tab_held_five_seconds_and_a_short_press_is_plain_tab() {
         let tab = pressed_for(Half::Left, 0x2b);
         let keys = local(Half::Left, &[LEFT_FN_RAW, tab]);
         let mut engine = ReportEngine::default();
-        assert!(engine.apply_snapshot_at(keys, 10).commands().is_empty());
+        let pressed = engine.apply_snapshot_at(keys, 10);
+        assert!(pressed.commands().is_empty());
+        assert!(key_is_set(&pressed.keyboard, 0x2b));
         assert!(engine.apply_snapshot_at(keys, 5_009).commands().is_empty());
-        assert_eq!(
-            engine.apply_snapshot_at(keys, 5_010).commands(),
-            &[Command::Pair]
-        );
+        let paired = engine.apply_snapshot_at(keys, 5_010);
+        assert_eq!(paired.commands(), &[Command::Pair]);
+        assert!(!key_is_set(&paired.keyboard, 0x2b));
         assert!(engine.apply_snapshot_at(keys, 6_000).commands().is_empty());
         assert!(
             engine
@@ -463,21 +458,24 @@ mod tests {
         );
 
         let mut engine = ReportEngine::default();
-        engine.apply_snapshot_at(keys, 0);
-        assert_eq!(
-            engine
-                .apply_snapshot_at(local(Half::Left, &[LEFT_FN_RAW]), 300)
-                .commands(),
-            &[Command::BacklightToggle]
-        );
+        assert!(key_is_set(
+            &engine.apply_snapshot_at(keys, 0).keyboard,
+            0x2b
+        ));
+        let released = engine.apply_snapshot_at(local(Half::Left, &[LEFT_FN_RAW]), 300);
+        assert!(released.commands().is_empty());
+        assert_eq!(released.keyboard, KeyboardReport::default());
     }
 
     #[test]
-    fn right_pair_gesture_is_fn_backspace_held_five_seconds_and_tap_types_backspace() {
+    fn right_pair_gesture_is_fn_backspace_held_five_seconds_and_a_short_press_is_plain() {
         let backspace = pressed_for(Half::Right, 0x2a);
         let keys = local(Half::Right, &[RIGHT_FN_RAW, backspace]);
         let mut engine = ReportEngine::default();
-        assert!(engine.apply_snapshot_at(keys, 10).commands().is_empty());
+        assert!(key_is_set(
+            &engine.apply_snapshot_at(keys, 10).keyboard,
+            0x2a
+        ));
         assert_eq!(
             engine.apply_snapshot_at(keys, 5_010).commands(),
             &[Command::Pair]
@@ -486,23 +484,25 @@ mod tests {
 
         let mut engine = ReportEngine::default();
         engine.apply_snapshot_at(keys, 0);
-        assert_eq!(
+        assert!(
             engine
                 .apply_snapshot_at(local(Half::Right, &[RIGHT_FN_RAW]), 200)
-                .commands(),
-            &[Command::KeyTap(0x2a)]
+                .commands()
+                .is_empty()
         );
     }
 
     #[test]
-    fn media_and_backlight_keys_still_work_from_the_left_fn_layer() {
+    fn media_keys_work_and_the_old_backlight_keys_are_plain_function_keys() {
         let mut engine = ReportEngine::default();
-        let f5 = pressed_for(Half::Left, 0x3e);
-        let effects = engine.apply_snapshot_at(local(Half::Left, &[LEFT_FN_RAW, f5]), 0);
-        assert_eq!(effects.commands(), &[Command::BacklightDown]);
         let f1 = pressed_for(Half::Left, 0x3a);
         let effects = engine.apply_snapshot_at(local(Half::Left, &[LEFT_FN_RAW, f1]), 10);
         assert_eq!(effects.consumer, 0x006f);
+        let mut engine = ReportEngine::default();
+        let f5 = pressed_for(Half::Left, 0x3e);
+        let effects = engine.apply_snapshot_at(local(Half::Left, &[LEFT_FN_RAW, f5]), 0);
+        assert!(effects.commands().is_empty());
+        assert!(key_is_set(&effects.keyboard, 0x3e));
     }
 
     #[test]

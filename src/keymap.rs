@@ -75,9 +75,6 @@ pub enum Action {
     PointerButton(u8),
     Reset,
     Boot,
-    BacklightDown,
-    BacklightUp,
-    PairBacklight,
     PairKey(u8),
 }
 
@@ -169,8 +166,6 @@ const fn function_action_for(base: Action) -> Action {
             modifiers: 1 << 3,
             key: 0x2c,
         },
-        Action::Key(0x3e) => Action::BacklightDown,
-        Action::Key(0x3f) => Action::BacklightUp,
         Action::Key(0x40) => Action::Consumer(0x00b6),
         Action::Key(0x41) => Action::Consumer(0x00cd),
         Action::Key(0x42) => Action::Consumer(0x00b5),
@@ -178,7 +173,7 @@ const fn function_action_for(base: Action) -> Action {
         Action::Key(0x44) => Action::Consumer(0x00ea),
         Action::Key(0x45) => Action::Consumer(0x00e9),
         Action::Key(0x22) | Action::Key(0x27) | Action::Key(0x4c) => Action::Boot,
-        Action::Key(0x2b) => Action::PairBacklight,
+        Action::Key(0x2b) => Action::PairKey(0x2b),
         Action::Key(0x2a) => Action::PairKey(0x2a),
         _ => Action::Transparent,
     }
@@ -236,7 +231,7 @@ mod tests {
                 Action::Key(0x22) | Action::Key(0x27) | Action::Key(0x4c) => {
                     assert_eq!(function_action(raw), Action::Boot)
                 }
-                Action::Key(0x2b) => assert_eq!(function_action(raw), Action::PairBacklight),
+                Action::Key(0x2b) => assert_eq!(function_action(raw), Action::PairKey(0x2b)),
                 Action::Key(0x2a) => assert_eq!(function_action(raw), Action::PairKey(0x2a)),
                 Action::Key(0x1e..=0x20) | Action::Key(0x0c) | Action::Key(0x10 | 0x11) => {
                     assert_eq!(function_action(raw), Action::Transparent)
@@ -244,11 +239,8 @@ mod tests {
                 _ => {}
             }
         }
-        assert_eq!(
-            function_action_for(Action::Key(0x3e)),
-            Action::BacklightDown
-        );
-        assert_eq!(function_action_for(Action::Key(0x3f)), Action::BacklightUp);
+        assert_eq!(function_action_for(Action::Key(0x3e)), Action::Transparent);
+        assert_eq!(function_action_for(Action::Key(0x3f)), Action::Transparent);
     }
 
     #[test]
@@ -323,7 +315,7 @@ mod tests {
         assert_eq!(function_action(51), Action::PairKey(0x2a));
         assert_eq!(function_action(12), Action::Boot);
         assert_eq!(function_action(48), Action::Boot);
-        assert_eq!(function_action(14), Action::PairBacklight);
+        assert_eq!(function_action(14), Action::PairKey(0x2b));
         assert_eq!(function_action(8), Action::Transparent);
         assert_eq!(function_action(55), Action::Transparent);
     }

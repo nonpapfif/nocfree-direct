@@ -1,12 +1,7 @@
-pub const UNKNOWN_BATTERY_PERCENT: u8 = u8::MAX;
-pub const LOW_BATTERY_PERCENT: u8 = 10;
+pub const LED_TICK_MS: u64 = 100;
 
 pub const fn blink_on(tick: u32) -> bool {
-    tick % 4 < 2
-}
-
-pub const fn low_battery_led_on(percent: u8, tick: u32) -> bool {
-    percent != UNKNOWN_BATTERY_PERCENT && percent <= LOW_BATTERY_PERCENT && blink_on(tick)
+    tick.is_multiple_of(10)
 }
 
 pub const fn pairing_led_on(pairing: bool, tick: u32) -> bool {
@@ -18,25 +13,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn blink_is_half_a_second_on_and_half_a_second_off() {
-        assert_eq!(
-            (0..8).map(blink_on).collect::<Vec<_>>(),
-            [true, true, false, false, true, true, false, false]
-        );
+    fn blink_is_one_short_pulse_per_second() {
+        let on = (0..30).filter(|tick| blink_on(*tick)).count();
+        assert_eq!(on, 3);
+        assert_eq!(LED_TICK_MS * 10, 1_000);
     }
 
     #[test]
-    fn low_battery_blinks_but_unknown_and_healthy_levels_do_not() {
-        assert!(low_battery_led_on(10, 0));
-        assert!(!low_battery_led_on(10, 2));
-        assert!(!low_battery_led_on(11, 0));
-        assert!(!low_battery_led_on(UNKNOWN_BATTERY_PERCENT, 0));
-    }
-
-    #[test]
-    fn blue_led_only_blinks_while_pairing() {
+    fn leds_are_dark_unless_pairing() {
         assert!(pairing_led_on(true, 0));
-        assert!(!pairing_led_on(true, 2));
-        assert!(!pairing_led_on(false, 0));
+        assert!(!pairing_led_on(true, 1));
+        assert!((0..100).all(|tick| !pairing_led_on(false, tick)));
     }
 }

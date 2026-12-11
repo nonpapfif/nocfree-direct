@@ -5,7 +5,7 @@ use core::cell::RefCell;
 use core::slice;
 use core::sync::atomic::{AtomicBool, Ordering};
 
-use embassy_futures::join::{join, join5};
+use embassy_futures::join::{join, join3, join5};
 use embassy_nrf::bind_interrupts;
 use embassy_nrf::interrupt::{self, InterruptExt, Priority};
 use embassy_nrf::peripherals::USBD;
@@ -15,7 +15,7 @@ use embassy_sync::blocking_mutex::Mutex;
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::channel::{Channel, TrySendError};
 use embassy_sync::signal::Signal;
-use embassy_time::{Duration, Timer};
+use embassy_time::{Duration, Instant, Timer};
 use embassy_usb::class::cdc_acm::{CdcAcmClass, State as CdcState};
 use embassy_usb::class::hid::{Config as HidConfig, HidWriter, State as HidState};
 use embassy_usb::driver::Driver as UsbDriver;
@@ -23,8 +23,9 @@ use embassy_usb::{Builder, Config};
 use nocfree_and_rust::bond_store::{BondStore, SlotSecurity, run_storage};
 use nocfree_and_rust::dongle_ble::{DongleClient, DongleClientEvent};
 use nocfree_and_rust::dongle_protocol::{
-    ATT_MTU, CONNECTION_INTERVAL_UNITS, CONNECTION_LATENCY, CONNECTION_TIMEOUT_UNITS,
-    DongleReportReceiver, LinkAction, Role, RoleFrames, link_action, parse_advertisement,
+    ATT_MTU, CONNECT_TIMEOUT_UNITS, CONNECTION_INTERVAL_UNITS, CONNECTION_LATENCY,
+    CONNECTION_TIMEOUT_UNITS, DongleReportReceiver, LinkAction, Role, RoleFrames,
+    parse_advertisement, wanted_link,
 };
 use nocfree_and_rust::output_router::ReportFrame;
 use nocfree_and_rust::platform::{
@@ -35,15 +36,17 @@ use nocfree_and_rust::usb_descriptor::{
     CONSUMER_REPORT_BYTES, CONSUMER_REPORT_DESCRIPTOR, KEYBOARD_REPORT_BYTES,
     KEYBOARD_REPORT_DESCRIPTOR,
 };
-use nrf_softdevice::Softdevice;
-use nrf_softdevice::ble::{Address, Connection, EncryptError, SecurityMode, central, gatt_client};
+use nrf_softdevice::ble::{
+    Address, AuthenticateError, Connection, EncryptError, SecurityMode, central, gatt_client,
+};
+use nrf_softdevice::{RawError, Softdevice};
 use static_cell::StaticCell;
 
 bind_interrupts!(struct Irqs {
     USBD => usb::InterruptHandler<USBD>;
 });
 
-type Link = Signal<CriticalSectionRawMutex, (Connection, LinkAction)>;
+type Link = Signal<CriticalSectionRawMutex, Connection>;
 
 static BONDS: BondStore<2> = BondStore::new();
 static OPEN: [AtomicBool; 2] = [AtomicBool::new(false), AtomicBool::new(false)];
@@ -71,12 +74,29 @@ fn enqueue_report(frame: ReportFrame) {
     }
 }
 
+fn now_ms() -> u64 {
+    Instant::now().as_millis()
+}
+
 fn update_frames(change: impl FnOnce(&mut RoleFrames)) {
     enqueue_report(FRAMES.lock(|frames| {
         let mut frames = frames.borrow_mut();
         change(&mut frames);
         frames.merged()
     }));
+}
+
+async fn run_expiry() -> ! {
+    loop {
+        Timer::after(Duration::from_millis(100)).await;
+        let merged = FRAMES.lock(|frames| {
+            let mut frames = frames.borrow_mut();
+            frames.expire(now_ms()).then(|| frames.merged())
+        });
+        if let Some(merged) = merged {
+            enqueue_report(merged);
+        }
+    }
 }
 
 async fn run_usb_reports<'d, D: UsbDriver<'d>>(
@@ -118,14 +138,19 @@ async fn wait_for_security(connection: &Connection) -> bool {
     false
 }
 
+fn in_progress(error: &RawError) -> bool {
+    matches!(error, RawError::InvalidState | RawError::Busy)
+}
+
 async fn secure_connection(connection: &Connection) -> bool {
     match connection.encrypt() {
         Ok(()) => {}
-        Err(EncryptError::PeerKeysNotFound) => {
-            if connection.request_pairing().is_err() {
-                return false;
-            }
-        }
+        Err(EncryptError::PeerKeysNotFound) => match connection.request_pairing() {
+            Ok(()) => {}
+            Err(AuthenticateError::Raw(error)) if in_progress(&error) => {}
+            Err(_) => return false,
+        },
+        Err(EncryptError::Raw(error)) if in_progress(&error) => {}
         Err(_) => return false,
     }
     wait_for_security(connection).await
@@ -138,10 +163,7 @@ async fn disconnect(connection: &Connection) {
     }
 }
 
-async fn run_link(connection: &Connection, role: Role, action: LinkAction) {
-    if action == LinkAction::Pair {
-        BONDS.clear(role.index());
-    }
+async fn run_link(connection: &Connection, role: Role) {
     if !secure_connection(connection).await {
         return;
     }
@@ -156,7 +178,7 @@ async fn run_link(connection: &Connection, role: Role, action: LinkAction) {
     let _ = gatt_client::run(connection, &client, |event| match event {
         DongleClientEvent::ReportNotification(bytes) => {
             if let Some(frame) = receiver.accept(bytes) {
-                update_frames(|frames| frames.set(role, frame));
+                update_frames(|frames| frames.set(role, frame, now_ms()));
             }
         }
     })
@@ -165,8 +187,8 @@ async fn run_link(connection: &Connection, role: Role, action: LinkAction) {
 
 async fn run_role(role: Role) -> ! {
     loop {
-        let (connection, action) = LINKS[role.index()].wait().await;
-        run_link(&connection, role, action).await;
+        let connection = LINKS[role.index()].wait().await;
+        run_link(&connection, role).await;
         update_frames(|frames| frames.clear(role));
         disconnect(&connection).await;
         OPEN[role.index()].store(false, Ordering::Release);
@@ -184,16 +206,17 @@ fn candidate(
     let data = unsafe { slice::from_raw_parts(report.data.p_data, report.data.len as usize) };
     let advertised = parse_advertisement(data)?;
     let index = advertised.role.index();
-    if BUSY[index].load(Ordering::Acquire) {
-        return None;
-    }
     let address = Address::from_raw(report.peer_addr);
-    let action = link_action(
+    let action = wanted_link(
+        [
+            BUSY[0].load(Ordering::Acquire),
+            BUSY[1].load(Ordering::Acquire),
+        ],
+        advertised,
         BONDS.has_peer(index),
         BONDS.matches(index, address),
-        advertised.pairing,
-    );
-    (action != LinkAction::Ignore).then_some((advertised.role, action, address))
+    )?;
+    Some((advertised.role, action, address))
 }
 
 async fn run_scanner(softdevice: &Softdevice) -> ! {
@@ -205,6 +228,7 @@ async fn run_scanner(softdevice: &Softdevice) -> ! {
         }
         let mut scan_config = central::ScanConfig::default();
         scan_config.window = scan_config.interval;
+        scan_config.timeout = CONNECT_TIMEOUT_UNITS;
         let Ok((role, action, address)) = central::scan(softdevice, &scan_config, candidate).await
         else {
             Timer::after(Duration::from_millis(10)).await;
@@ -213,6 +237,9 @@ async fn run_scanner(softdevice: &Softdevice) -> ! {
         let index = role.index();
         BUSY[index].store(true, Ordering::Release);
         OPEN[index].store(action == LinkAction::Pair, Ordering::Release);
+        if action == LinkAction::Pair {
+            BONDS.clear(index);
+        }
 
         let addresses = [&address];
         let mut config = central::ConnectConfig {
@@ -220,12 +247,13 @@ async fn run_scanner(softdevice: &Softdevice) -> ! {
             ..Default::default()
         };
         config.scan_config.whitelist = Some(&addresses);
+        config.scan_config.timeout = CONNECT_TIMEOUT_UNITS;
         config.conn_params.min_conn_interval = CONNECTION_INTERVAL_UNITS;
         config.conn_params.max_conn_interval = CONNECTION_INTERVAL_UNITS;
         config.conn_params.slave_latency = CONNECTION_LATENCY;
         config.conn_params.conn_sup_timeout = CONNECTION_TIMEOUT_UNITS;
         match central::connect_with_security(softdevice, &config, &SECURITY[index]).await {
-            Ok(connection) => LINKS[index].signal((connection, action)),
+            Ok(connection) => LINKS[index].signal(connection),
             Err(_) => {
                 OPEN[index].store(false, Ordering::Release);
                 BUSY[index].store(false, Ordering::Release);
@@ -323,7 +351,7 @@ async fn main(_spawner: embassy_executor::Spawner) {
                 cdc_control(cdc),
                 run_usb_reports(keyboard, consumer),
                 run_scanner(softdevice),
-                join(run_role(Role::Left), run_role(Role::Right)),
+                join3(run_role(Role::Left), run_role(Role::Right), run_expiry()),
             ),
             run_storage(flash, &BONDS),
         ),

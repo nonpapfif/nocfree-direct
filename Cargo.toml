@@ -6,12 +6,11 @@ license = "MIT"
 publish = false
 
 [features]
-default = ["layout-ansi", "backlight-perceptual"]
+default = ["layout-ansi"]
 layout-ansi = []
 layout-iso = []
 layout-jis = []
 layout-kr = []
-backlight-perceptual = []
 
 [dependencies]
 embedded-hal-async = "1"

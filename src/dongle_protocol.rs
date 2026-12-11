@@ -5,9 +5,11 @@ pub const UNIVERSAL_KEYBOARD_REPORT_BYTES: usize = 19;
 pub const REPORT_BYTES: usize = 2 + UNIVERSAL_KEYBOARD_REPORT_BYTES + 2;
 pub const ATT_MTU: u16 = REPORT_BYTES as u16 + 3;
 pub const CONNECTION_INTERVAL_UNITS: u16 = 6;
-pub const CONNECTION_LATENCY: u16 = 0;
-pub const CONNECTION_TIMEOUT_UNITS: u16 = 400;
-pub const ADVERTISING_INTERVAL_UNITS: u32 = 32;
+pub const CONNECTION_LATENCY: u16 = 30;
+pub const CONNECTION_TIMEOUT_UNITS: u16 = 200;
+pub const CONNECT_TIMEOUT_UNITS: u16 = 200;
+pub const RESEND_MS: u64 = 200;
+pub const STALE_MS: u64 = 600;
 pub const TX_POWER_DBM: i8 = 8;
 pub const PAIR_FLAG: u8 = 1;
 const MANUFACTURER_DATA: u8 = 0xff;
@@ -95,6 +97,21 @@ pub const fn link_action(bonded: bool, matches_bond: bool, pairing: bool) -> Lin
     }
 }
 
+pub fn wanted_link(
+    busy: [bool; 2],
+    advertised: Advertised,
+    bonded: bool,
+    matches_bond: bool,
+) -> Option<LinkAction> {
+    if busy[advertised.role.index()] {
+        return None;
+    }
+    match link_action(bonded, matches_bond, advertised.pairing) {
+        LinkAction::Ignore => None,
+        action => Some(action),
+    }
+}
+
 pub const fn half_accepts_bond(matches_bond: bool, pairing: bool) -> bool {
     pairing || matches_bond
 }
@@ -168,26 +185,48 @@ impl Default for DongleReportReceiver {
 
 pub struct RoleFrames {
     frames: [ReportFrame; 2],
+    last_ms: [u64; 2],
     latest_consumer: Role,
+}
+
+fn is_held(frame: &ReportFrame) -> bool {
+    frame.keyboard.modifiers != 0
+        || frame.consumer != 0
+        || frame.keyboard.keys.iter().any(|key| *key != 0)
 }
 
 impl RoleFrames {
     pub const fn new() -> Self {
         Self {
             frames: [ReportFrame::EMPTY; 2],
+            last_ms: [0; 2],
             latest_consumer: Role::Left,
         }
     }
 
-    pub fn set(&mut self, role: Role, frame: ReportFrame) {
+    pub fn set(&mut self, role: Role, frame: ReportFrame, now_ms: u64) {
         if frame.consumer != 0 && frame.consumer != self.frames[role.index()].consumer {
             self.latest_consumer = role;
         }
         self.frames[role.index()] = frame;
+        self.last_ms[role.index()] = now_ms;
     }
 
     pub fn clear(&mut self, role: Role) {
         self.frames[role.index()] = ReportFrame::EMPTY;
+    }
+
+    pub fn expire(&mut self, now_ms: u64) -> bool {
+        let mut changed = false;
+        for role in Role::ALL {
+            let index = role.index();
+            if is_held(&self.frames[index]) && now_ms.saturating_sub(self.last_ms[index]) > STALE_MS
+            {
+                self.frames[index] = ReportFrame::EMPTY;
+                changed = true;
+            }
+        }
+        changed
     }
 
     pub fn merged(&self) -> ReportFrame {
@@ -209,6 +248,10 @@ impl Default for RoleFrames {
     fn default() -> Self {
         Self::new()
     }
+}
+
+pub fn frame_is_held(frame: &ReportFrame) -> bool {
+    is_held(frame)
 }
 
 pub fn advertisement_has_dongle_service(mut data: &[u8]) -> bool {
@@ -351,8 +394,8 @@ mod tests {
     #[test]
     fn merged_report_ors_modifiers_and_key_bitmaps() {
         let mut frames = RoleFrames::new();
-        frames.set(Role::Left, frame(0b01, 0b0001, 0));
-        frames.set(Role::Right, frame(0b10, 0b0100, 0));
+        frames.set(Role::Left, frame(0b01, 0b0001, 0), 0);
+        frames.set(Role::Right, frame(0b10, 0b0100, 0), 0);
         let merged = frames.merged();
         assert_eq!(merged.keyboard.modifiers, 0b11);
         assert_eq!(merged.keyboard.keys[0], 0b0101);
@@ -360,10 +403,71 @@ mod tests {
     }
 
     #[test]
+    fn a_held_role_with_no_frame_for_600_ms_is_released() {
+        let mut frames = RoleFrames::new();
+        frames.set(Role::Left, frame(1, 1, 0), 1_000);
+        frames.set(Role::Right, frame(0, 4, 0), 1_500);
+        assert!(!frames.expire(1_600));
+        assert!(frames.expire(1_601));
+        let merged = frames.merged();
+        assert_eq!(merged.keyboard.modifiers, 0);
+        assert_eq!(merged.keyboard.keys[0], 4);
+        assert!(frames.expire(2_101));
+        assert_eq!(frames.merged(), ReportFrame::EMPTY);
+        assert!(!frames.expire(10_000));
+    }
+
+    #[test]
+    fn resent_frames_keep_a_held_role_alive_and_idle_roles_never_expire() {
+        let mut frames = RoleFrames::new();
+        for step in 0..20 {
+            frames.set(Role::Left, frame(0, 1, 0), step * RESEND_MS);
+            assert!(!frames.expire(step * RESEND_MS + RESEND_MS));
+        }
+        frames.set(Role::Left, frame(0, 0, 0), 5_000);
+        assert!(!frames.expire(60_000));
+        assert!(STALE_MS >= 3 * RESEND_MS);
+    }
+
+    #[test]
+    fn a_connected_role_never_blocks_the_other_role() {
+        let left = Advertised {
+            role: Role::Left,
+            pairing: false,
+        };
+        let right = Advertised {
+            role: Role::Right,
+            pairing: true,
+        };
+        assert_eq!(
+            wanted_link([true, false], right, false, false),
+            Some(LinkAction::Pair)
+        );
+        assert_eq!(
+            wanted_link([false, true], left, true, true),
+            Some(LinkAction::Encrypt)
+        );
+        assert_eq!(wanted_link([true, false], left, true, true), None);
+        assert_eq!(wanted_link([true, true], right, false, false), None);
+        assert_eq!(wanted_link([false, false], left, false, false), None);
+    }
+
+    #[test]
+    fn supervision_timeout_covers_latency_and_a_missed_event() {
+        let interval_us = CONNECTION_INTERVAL_UNITS as u64 * 1_250;
+        let timeout_us = CONNECTION_TIMEOUT_UNITS as u64 * 10_000;
+        assert_eq!(interval_us, 7_500);
+        assert_eq!(timeout_us, 2_000_000);
+        assert!(timeout_us > (1 + CONNECTION_LATENCY as u64) * interval_us * 2);
+        assert!((1 + CONNECTION_LATENCY as u64) * interval_us < STALE_MS * 1_000);
+        assert_eq!(CONNECT_TIMEOUT_UNITS, 200);
+    }
+
+    #[test]
     fn disconnect_clears_only_that_roles_frame() {
         let mut frames = RoleFrames::new();
-        frames.set(Role::Left, frame(1, 1, 0x00e9));
-        frames.set(Role::Right, frame(2, 4, 0));
+        frames.set(Role::Left, frame(1, 1, 0x00e9), 0);
+        frames.set(Role::Right, frame(2, 4, 0), 0);
         frames.clear(Role::Left);
         let merged = frames.merged();
         assert_eq!(merged.keyboard.modifiers, 2);
@@ -376,16 +480,16 @@ mod tests {
     #[test]
     fn consumer_is_the_most_recent_non_zero_usage() {
         let mut frames = RoleFrames::new();
-        frames.set(Role::Left, frame(0, 0, 0x00e9));
+        frames.set(Role::Left, frame(0, 0, 0x00e9), 0);
         assert_eq!(frames.merged().consumer, 0x00e9);
-        frames.set(Role::Right, frame(0, 0, 0x00cd));
+        frames.set(Role::Right, frame(0, 0, 0x00cd), 0);
         assert_eq!(frames.merged().consumer, 0x00cd);
-        frames.set(Role::Right, frame(0, 0, 0));
+        frames.set(Role::Right, frame(0, 0, 0), 0);
         assert_eq!(frames.merged().consumer, 0x00e9);
-        frames.set(Role::Left, frame(0, 0, 0));
+        frames.set(Role::Left, frame(0, 0, 0), 0);
         assert_eq!(frames.merged().consumer, 0);
-        frames.set(Role::Right, frame(0, 0, 0x00ea));
-        frames.set(Role::Left, frame(0, 0, 0x00b5));
+        frames.set(Role::Right, frame(0, 0, 0x00ea), 0);
+        frames.set(Role::Left, frame(0, 0, 0x00b5), 0);
         assert_eq!(frames.merged().consumer, 0x00b5);
         frames.clear(Role::Left);
         assert_eq!(frames.merged().consumer, 0x00ea);
