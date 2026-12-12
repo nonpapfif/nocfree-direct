@@ -178,6 +178,7 @@ impl ReportEngine {
         let snapshot = snapshot & ((1_u128 << KEY_COUNT) - 1);
         let changed = self.snapshot ^ snapshot;
         let mut active_layer = self.default_layer;
+        let mut layer_held = false;
         for raw in 0..KEY_COUNT {
             if snapshot & (1_u128 << raw) == 0 {
                 continue;
@@ -190,8 +191,9 @@ impl ReportEngine {
             match action {
                 Action::Fn => active_layer = active_layer.max(1),
                 Action::LayerMomentary(layer) => active_layer = active_layer.max(layer),
-                _ => {}
+                _ => continue,
             }
+            layer_held = true;
         }
         let mut commands = [Command::None; 8];
         let mut command_count = 0;
@@ -208,7 +210,7 @@ impl ReportEngine {
                 continue;
             }
             if snapshot & bit == 0 {
-                if self.hold_triggered & bit == 0 {
+                if self.hold_triggered & bit == 0 && layer_held {
                     let held_ms = now_ms.saturating_sub(self.pressed_at[raw]);
                     push(Command::held(self.assigned[raw], held_ms));
                 }
@@ -240,6 +242,10 @@ impl ReportEngine {
         for raw in 0..KEY_COUNT {
             let bit = 1_u128 << raw;
             if snapshot & bit == 0 || self.hold_triggered & bit != 0 {
+                continue;
+            }
+            if !layer_held {
+                self.pressed_at[raw] = now_ms;
                 continue;
             }
             let held_ms = now_ms.saturating_sub(self.pressed_at[raw]);
@@ -409,6 +415,45 @@ mod tests {
                 &[Command::Boot]
             );
             assert!(engine.apply_snapshot_at(keys, 4_000).commands().is_empty());
+        }
+    }
+
+    #[test]
+    fn releasing_fn_cancels_hold_commands_until_a_fresh_full_hold() {
+        for (half, fn_raw, usage, hold_ms) in [
+            (Half::Left, LEFT_FN_RAW, 0x22, DFU_HOLD_MS),
+            (Half::Right, RIGHT_FN_RAW, 0x27, DFU_HOLD_MS),
+            (Half::Right, RIGHT_FN_RAW, 0x4c, DFU_HOLD_MS),
+            (Half::Left, LEFT_FN_RAW, 0x2b, PAIR_HOLD_MS),
+            (Half::Right, RIGHT_FN_RAW, 0x2a, PAIR_HOLD_MS),
+        ] {
+            let key = pressed_for(half, usage);
+            let both = local(half, &[fn_raw, key]);
+            let alone = local(half, &[key]);
+            let mut engine = ReportEngine::default();
+            assert!(engine.apply_snapshot_at(both, 0).commands().is_empty());
+            for now in (100..20_000).step_by(20) {
+                assert!(engine.apply_snapshot_at(alone, now).commands().is_empty());
+            }
+            assert!(engine.apply_snapshot_at(0, 20_000).commands().is_empty());
+
+            let mut engine = ReportEngine::default();
+            engine.apply_snapshot_at(both, 0);
+            engine.apply_snapshot_at(alone, 100);
+            engine.apply_snapshot_at(alone, 1_000);
+            assert!(engine.apply_snapshot_at(both, 1_020).commands().is_empty());
+            assert!(
+                engine
+                    .apply_snapshot_at(both, 1_000 + hold_ms - 1)
+                    .commands()
+                    .is_empty()
+            );
+            assert!(
+                !engine
+                    .apply_snapshot_at(both, 1_000 + hold_ms)
+                    .commands()
+                    .is_empty()
+            );
         }
     }
 

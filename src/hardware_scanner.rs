@@ -9,10 +9,11 @@ use embassy_sync::channel::{Channel, TrySendError};
 use embassy_time::{Duration, Instant, Timer};
 use embedded_hal_async::i2c::I2c;
 
-use crate::keymap::MAX_HALF_KEY_COUNT;
+use crate::keymap::{EXPANDER_COUNT, MAX_HALF_KEY_COUNT};
 use crate::pca9555::Pca9555Bus;
 use crate::scanner::{
-    ACTIVE_SCAN_MS, Debouncer, Half, IDLE_SAFETY_SCAN_MS, decode_pressed, failure_backoff_ms,
+    ACTIVE_SCAN_MS, Debouncer, Half, IDLE_SAFETY_SCAN_MS, PortHold, decode_pressed,
+    failure_backoff_ms,
 };
 
 pub async fn recover_i2c_bus(sda: Peri<'_, impl Pin>, scl: Peri<'_, impl Pin>) {
@@ -104,6 +105,7 @@ where
     }
 
     let mut debounce = Debouncer::<MAX_HALF_KEY_COUNT>::default();
+    let mut hold = PortHold::default();
     let mut previous_scan = Instant::now();
     fail_streak = 0;
 
@@ -115,23 +117,24 @@ where
             .clamp(1, u16::MAX as u64) as u16;
         previous_scan = scan_started;
 
-        let words = match expanders.read_inputs().await {
-            Ok(words) => {
-                fail_streak = 0;
-                words
-            }
-            Err(_) => {
-                fail_streak = fail_streak.saturating_add(1);
-                Timer::after(Duration::from_millis(failure_backoff_ms(fail_streak) as u64)).await;
-                continue;
-            }
-        };
-
+        let read = expanders.read_inputs().await.ok();
+        let words = hold.merge(
+            read.unwrap_or([u16::MAX; EXPANDER_COUNT]),
+            expanders.readable_port_mask(),
+            elapsed_ms,
+        );
         let raw = decode_pressed(half, words) as u128;
         let update = debounce.update(raw, elapsed_ms);
         if update.changed != 0 {
             state.publish(update.pressed as u64);
         }
+
+        if read.is_none() {
+            fail_streak = fail_streak.saturating_add(1);
+            Timer::after(Duration::from_millis(failure_backoff_ms(fail_streak) as u64)).await;
+            continue;
+        }
+        fail_streak = 0;
 
         if update.active {
             Timer::at(scan_started + Duration::from_millis(ACTIVE_SCAN_MS as u64)).await;

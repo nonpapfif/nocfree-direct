@@ -21,6 +21,20 @@ remote `upstream`). Not an official NocFree release.
 - macOS does not share Shift/Cmd between two USB keyboards. In wired mode (both halves on USB)
   cross-half modifiers need Karabiner-Elements, which merges devices into one virtual keyboard.
   The dongle merges in firmware, so wireless mode needs nothing.
+- 2026-12-13 review fixes, built and host-tested, **not flashed**. Halves only; the dongle UF2
+  is byte-identical to the deployed one. `NocFreeDirect_ANSI_Left.uf2`
+  `1d2f43aba35cf7d989ace10b048722ae25fbc84ac091961b7f0db5651fa2403d`,
+  `NocFreeDirect_ANSI_Right.uf2`
+  `1dc95fabbed764399d6b2d5da454aa3b21c9b10d4520cd15ccb8dc037077afae`. Changes: an expander port
+  that fails to read keeps its last value for up to 100 ms and then reads as released (no repeat
+  press on a short I2C error, no held key while the bus is down); Fn must stay held for the whole
+  3 s / 5 s hold; a BLE frame that was not delivered is resent after 200 ms. Physical checks
+  after flashing a half: normal typing and Caps Lock on USB and wireless; `Fn+5` (right `Fn+0`)
+  held 3 s enters the bootloader; Fn released after 1 s with `5` still held for 5 s does
+  nothing; `Fn+Tab` released Fn after 1 s with Tab held 6 s types Tab and does not pair; full
+  `Fn+Tab` 5 s still pairs. Rollback: the deployed `859c261` UF2s
+  (`git show 859c261:firmware/<name>.uf2`; left `57f73a440a9d2a94…`, right
+  `d43f76765d3eee4b…`).
 - Next task: one week of daily wireless use with the sleep/wake and range checks above; done when
   no stuck key, no lost pairing and no missed right-half key is observed.
 
@@ -58,11 +72,14 @@ the half advertises pairing mode. Pairing-mode advertising stops after 120 s; a 
 | Key (with own Fn) | Action |
 |---|---|
 | `Fn+Esc` (left) | restart this half |
-| `Fn+5` (left), `Fn+0` or `Fn+Delete` (right), held 3 s | this half to UF2 bootloader |
+| `Fn+5` (left), `Fn+0` or `Fn+Delete` (right), both held 3 s | this half to UF2 bootloader |
 | `Fn+F1..F12` | media, volume, brightness, Task View (left F3, F4), browser keys |
-| `Fn+Tab` (left) | types Tab, hold 5 s pairs |
-| `Fn+Backspace` (right) | types Backspace, hold 5 s pairs |
+| `Fn+Tab` (left) | types Tab, both held 5 s pairs |
+| `Fn+Backspace` (right) | types Backspace, both held 5 s pairs |
 | Caps Lock (left) | plain key: Caps Lock down on press, up on release, no tap-hold |
+
+Releasing Fn cancels a 3 s or 5 s hold; the key keeps its action, and a new hold starts when Fn
+is pressed again.
 
 Dropped: cross-half Fn combos, the Caps hold layer (arrows, Home, End, mouse movement, wheel and
 buttons), OS mode switching (`Fn+M`, `Fn+N`), `Fn+1/2/3` profiles,

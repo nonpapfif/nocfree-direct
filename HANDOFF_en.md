@@ -26,6 +26,15 @@ without explicit user approval, and do not open serial ports of connected device
 5. Advertising is staged (20 ms, 250 ms, 1 s). The dongle requests 7.5 ms, latency 30, 2 s timeout.
 6. Fn+Tab and Fn+Backspace type normally; the 5 s hold pairs and stops the key.
 7. Backlight (pin P0_20 low = off) and low-battery LED are gone. Pin P0_20 is driven low as a plain output, assuming low means off as the old inverted PWM did.
+8. A tap that starts and ends before the dongle receives the first frame of a link is lost;
+   frames are absolute state, nothing is queued. The dongle starts its notification receiver
+   after both CCCD writes, so the first report notification of a link can be dropped; a held
+   key is resent within 200 ms. A tap pressed and released inside that gap is lost.
+9. Bond writes erase the slot page and then write it. Power loss between the two loses that
+   bond, and the role needs pairing again.
+10. `embassy-nrf` feature `nfc-pins-as-gpio` and its default reset-pin setup write UICR at boot
+    when the stored value differs, then reset. Values on this set were not read. Changing this
+    needs a separate hardware check (repository rule 3).
 
 ## Regression invariants
 

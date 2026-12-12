@@ -241,7 +241,7 @@ async fn send_report(
     server: &DongleServer,
     sequence: &mut u16,
     frame: ReportFrame,
-) -> Result<(), ()> {
+) -> Result<bool, ()> {
     let report = DongleReport {
         sequence: *sequence,
         frame,
@@ -250,20 +250,21 @@ async fn send_report(
     *sequence = sequence.wrapping_add(1);
     for _ in 0..NOTIFICATION_RETRIES {
         match server.dongle.notify_report(connection, &report) {
-            Ok(()) => return Ok(()),
+            Ok(()) => return Ok(true),
             Err(NotifyValueError::Disconnected) => return Err(()),
             Err(NotifyValueError::Raw(RawError::Resources | RawError::Busy)) => {
                 Timer::after(Duration::from_millis(5)).await;
             }
-            Err(NotifyValueError::Raw(_)) => return Ok(()),
+            Err(NotifyValueError::Raw(_)) => return Ok(false),
         }
     }
-    Ok(())
+    Ok(false)
 }
 
 async fn notify_reports(connection: &nrf_softdevice::ble::Connection, server: &DongleServer) {
     let mut sequence = 0_u16;
     let mut last = ReportFrame::EMPTY;
+    let mut unsent = false;
     SUBSCRIBED.wait().await;
     OUTPUT.synchronize_ble();
     loop {
@@ -274,27 +275,25 @@ async fn notify_reports(connection: &nrf_softdevice::ble::Connection, server: &D
         .await
         {
             Either::First(frame) => frame,
-            Either::Second(()) if frame_is_held(&last) => last,
+            Either::Second(()) if unsent || frame_is_held(&last) => last,
             Either::Second(()) => continue,
         };
-        if OUTPUT.take_release(OutputKind::Ble)
-            && send_report(connection, server, &mut sequence, ReportFrame::EMPTY)
-                .await
-                .is_err()
-        {
-            return;
+        if OUTPUT.take_release(OutputKind::Ble) {
+            let Ok(sent) = send_report(connection, server, &mut sequence, ReportFrame::EMPTY).await
+            else {
+                return;
+            };
+            unsent = !sent;
         }
         if OUTPUT.output() != OutputKind::Ble {
             last = ReportFrame::EMPTY;
             continue;
         }
         last = frame;
-        if send_report(connection, server, &mut sequence, frame)
-            .await
-            .is_err()
-        {
+        let Ok(sent) = send_report(connection, server, &mut sequence, frame).await else {
             return;
-        }
+        };
+        unsent = !sent;
     }
 }
 

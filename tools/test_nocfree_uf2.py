@@ -50,6 +50,13 @@ class Uf2PackingTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "reset"):
             validate_application(struct.pack("<2I", RAM_END, APP_BASE + 0x100))
 
+    def test_rejects_reset_vector_past_the_binary(self) -> None:
+        with self.assertRaisesRegex(ValueError, "reset"):
+            validate_application(valid_application())
+        with self.assertRaisesRegex(ValueError, "reset"):
+            validate_application(valid_application(b"\0" * 0xF8))
+        validate_application(valid_application(b"\0" * 0xFA))
+
 
 ARTIFACTS = ROOT / "target" / "release-artifacts"
 UF2_NAMES = (

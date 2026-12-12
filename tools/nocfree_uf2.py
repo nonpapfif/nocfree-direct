@@ -131,7 +131,7 @@ def validate_application(data: bytes) -> None:
     if not RAM_BASE <= initial_stack <= RAM_END:
         raise ValueError(f"Initial stack pointer is outside app RAM: 0x{initial_stack:X}")
     reset_address = reset_vector & ~1
-    if reset_vector & 1 == 0 or not APP_BASE <= reset_address < APP_END:
+    if reset_vector & 1 == 0 or not APP_BASE + 8 <= reset_address < APP_BASE + len(data):
         raise ValueError(f"Invalid Thumb reset vector: 0x{reset_vector:X}")
 
 
