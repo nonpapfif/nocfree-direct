@@ -35,8 +35,9 @@ remote `upstream`). Not an official NocFree release.
   `Fn+Tab` 5 s still pairs. Rollback: the deployed `859c261` UF2s
   (`git show 859c261:firmware/<name>.uf2`; left `57f73a440a9d2a94…`, right
   `d43f76765d3eee4b…`).
-- 2026-12-13 sleep tier (includes the review fixes above), built and host-tested. Halves only;
-  the dongle UF2 is unchanged. `NocFreeDirect_ANSI_Left.uf2`
+- 2026-12-13 sleep tier (includes the review fixes above), built and host-tested, and flashed
+  to left and right from `35fbd5e` (both returned on USB); the dongle UF2 is unchanged and was
+  not flashed. Physical checks below are pending. `NocFreeDirect_ANSI_Left.uf2`
   `62325844de0ba0da2c48ce4fcee096a04b87c23ec32af34f5350d6cf41d1488d`,
   `NocFreeDirect_ANSI_Right.uf2`
   `8169991f9a520c6590ef29377fa62445d0ffc16c425758b87fde623301627d68`. See Power. Physical checks
