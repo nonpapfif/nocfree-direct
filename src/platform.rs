@@ -1,8 +1,6 @@
 use core::mem;
 use core::panic::PanicInfo;
 
-use embassy_nrf::pac;
-use embassy_nrf::pac::gpio::vals::Sense;
 use embassy_nrf::usb::vbus_detect::SoftwareVbusDetect;
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::signal::Signal;
@@ -114,24 +112,6 @@ pub fn usb_power_detected() -> bool {
         );
     }
     status & 1 != 0
-}
-
-pub fn key_wake_ready(pin: usize) -> bool {
-    pac::P0.in_().read().pin(pin)
-}
-
-pub fn try_system_off(pin: usize) -> bool {
-    if !key_wake_ready(pin) {
-        return false;
-    }
-    pac::P0
-        .pin_cnf(pin)
-        .modify(|config| config.set_sense(Sense::LOW));
-    let result = unsafe { raw::sd_power_system_off() };
-    assert_eq!(result, raw::NRF_SUCCESS);
-    loop {
-        cortex_m::asm::wfe();
-    }
 }
 
 pub fn reboot_to_bootloader() -> ! {

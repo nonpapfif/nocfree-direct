@@ -44,14 +44,10 @@ use crate::output_policy::Output as OutputKind;
 use crate::output_router::{OutputRouter, ReportFrame};
 use crate::pca9555::Pca9555Bus;
 use crate::platform::{
-    HALF_LINKS, USB_POWER_EVENT, cdc_recovery, enable_usb_power_events, key_wake_ready,
-    reboot_application, reboot_to_bootloader, softdevice_config, try_system_off, update_usb_power,
-    usb_power_detected,
+    HALF_LINKS, USB_POWER_EVENT, cdc_recovery, enable_usb_power_events, reboot_application,
+    reboot_to_bootloader, softdevice_config, update_usb_power, usb_power_detected,
 };
-use crate::power_policy::{
-    DEEP_SLEEP_PREP_MS, IdleTier, idle_tier, next_check_ms, replays_wake_frames, should_link_sleep,
-    should_system_off,
-};
+use crate::power_policy::{link_sleep_idle, next_check_ms, replays_wake_frames, should_link_sleep};
 use crate::report::{Command, ReportEngine};
 use crate::scanner::{Half, half_snapshot};
 use crate::status_led::{LED_TICK_MS, pairing_led_on};
@@ -84,7 +80,6 @@ static ADV_RESTART: Signal<CriticalSectionRawMutex, ()> = Signal::new();
 static SUBSCRIBED: Signal<CriticalSectionRawMutex, ()> = Signal::new();
 static BATTERY_SUBSCRIBED: Signal<CriticalSectionRawMutex, ()> = Signal::new();
 static BATTERY_CHANGED: Signal<CriticalSectionRawMutex, ()> = Signal::new();
-static SAMPLING: AtomicBool = AtomicBool::new(false);
 static BATTERY: AtomicU8 = AtomicU8::new(UNKNOWN_PERCENT);
 static OWN_ROLE: AtomicU8 = AtomicU8::new(0);
 static ADV_EPOCH_MS: AtomicU32 = AtomicU32::new(0);
@@ -107,7 +102,7 @@ fn ms_since(epoch: &AtomicU32) -> u64 {
 }
 
 fn sleep_due() -> bool {
-    idle_tier(ms_since(&LAST_PRESS_MS)) != IdleTier::Active
+    link_sleep_idle(ms_since(&LAST_PRESS_MS))
         && should_link_sleep(usb_power_detected(), pairing_window_open())
 }
 
@@ -366,7 +361,6 @@ async fn sample_battery<I>(
 where
     I: Binding<interrupt::typelevel::SAADC, saadc::InterruptHandler>,
 {
-    SAMPLING.store(true, Ordering::Release);
     enable.set_high();
     let mut saadc = Saadc::new(
         adc.reborrow(),
@@ -384,7 +378,6 @@ where
     }
     drop(saadc);
     enable.set_low();
-    SAMPLING.store(false, Ordering::Release);
     percent_from_millivolts(filter.update(millivolts_from_sample((total / 8) as i16)))
 }
 
@@ -679,30 +672,11 @@ async fn run_status_leds(mut red: Flex<'_>, mut blue: Option<Output<'_>>) -> ! {
     }
 }
 
-fn may_sleep(wake_pin: usize) -> bool {
-    should_system_off(
-        usb_power_detected(),
-        pairing_window_open(),
-        key_wake_ready(wake_pin),
-        SAMPLING.load(Ordering::Acquire),
-    )
-}
-
-fn system_off_due(wake_pin: usize) -> bool {
-    idle_tier(ms_since(&LAST_PRESS_MS)) == IdleTier::SystemOff && may_sleep(wake_pin)
-}
-
-async fn run_power_tiers(wake_pin: usize) -> ! {
+async fn run_link_sleep() -> ! {
     loop {
         let idle_ms = ms_since(&LAST_PRESS_MS);
         if !LINK_ASLEEP.load(Ordering::Acquire) && sleep_due() {
             LINK_SLEEP.signal(());
-        }
-        if system_off_due(wake_pin) {
-            Timer::after(Duration::from_millis(DEEP_SLEEP_PREP_MS)).await;
-            if system_off_due(wake_pin) {
-                try_system_off(wake_pin);
-            }
         }
         Timer::after(Duration::from_millis(next_check_ms(idle_ms))).await;
     }
@@ -741,7 +715,7 @@ where
             0x615e,
         ),
     };
-    let (key_interrupt, battery_enable, red_status, blue_status, wake_pin) = match half {
+    let (key_interrupt, battery_enable, red_status, blue_status) = match half {
         Half::Left => (
             Input::new(peripherals.P0_31, Pull::Up),
             Output::new(peripherals.P0_05, Level::Low, OutputDrive::Standard),
@@ -751,14 +725,12 @@ where
                 Level::High,
                 OutputDrive::Standard,
             )),
-            31,
         ),
         Half::Right => (
             Input::new(peripherals.P0_05, Pull::Up),
             Output::new(peripherals.P0_31, Level::Low, OutputDrive::Standard),
             Flex::new(peripherals.P0_17),
             None,
-            5,
         ),
     };
 
@@ -864,7 +836,7 @@ where
                 run_ble(softdevice, &server, role),
                 run_storage(flash, &BONDS),
                 run_status_leds(red_status, blue_status),
-                run_power_tiers(wake_pin),
+                run_link_sleep(),
             ),
             run_battery(irqs, peripherals.SAADC, peripherals.P0_04, battery_enable),
         ),

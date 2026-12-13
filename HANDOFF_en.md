@@ -21,9 +21,10 @@ without explicit user approval, and do not open serial ports of connected device
    connected to the dongle at the same time. The exact required RAM start was not read.
 2. VBUS means USB power, not USB enumeration. A charger on a half selects USB output.
 3. On battery each half drops its link after 10 idle minutes (System ON, key-interrupt wake,
-   frames since the wake key replayed if the link returns within 5 s) and enters System OFF
-   after 2 idle hours, waking on its key interrupt pin (right P0_05, left P0_31). Not yet
-   checked on hardware; reconnect time and tier currents are not measured.
+   frames since the wake key replayed if the link returns within 5 s). There is no System OFF
+   (removed on request: a reboot on wake was too slow). The link drop is seen on hardware;
+   the wake key was reported lost once (cause open); reconnect time and sleep current are not
+   measured.
 4. BLE frames carry no pointer data, so mouse keys work only on USB output.
 5. Advertising is staged (20 ms, 250 ms, 1 s). The dongle requests 7.5 ms, latency 30, 2 s timeout.
 6. Fn+Tab and Fn+Backspace type normally; the 5 s hold pairs and stops the key.

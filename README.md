@@ -47,8 +47,15 @@ remote `upstream`). Not an official NocFree release.
   `8169991f9a520c6590ef29377fa62445d0ffc16c425758b87fde623301627d68`. See Power. Physical checks
   per half, on battery: after 10 idle minutes battery-bar shows that half disconnected; one tap
   of a letter then types that letter once and the link returns; within 10 minutes the link stays;
-  on USB nothing sleeps; after 2 idle hours a key boots the half (that first key may be lost, as
-  before). Power draw in each tier is not measured.
+  on USB nothing sleeps. Power draw in each tier is not measured.
+- 2026-12-13 later: the user found the 2-hour System OFF wake (a reboot) poor, so System OFF was
+  removed; link sleep now lasts until a key press. Built and host-tested, **not flashed**.
+  `NocFreeDirect_ANSI_Left.uf2`
+  `6216fc1fa2e77a699e56fa2b5ffd69cd9f784a1a101ce1de8ae56f35b5379eb2`,
+  `NocFreeDirect_ANSI_Right.uf2`
+  `3852b16072a8ac5e4257bbc04aa3040a4b94f446bfad7f1f4e300b9a6470402f`; dongle unchanged. Physical
+  checks: after more than 2 idle hours on battery a key reconnects without a reboot (no boot
+  delay). Idle drain over days is not measured; System OFF used to cut it.
 - Next task: one week of daily wireless use with the sleep/wake and range checks above; done when
   no stuck key, no lost pairing and no missed right-half key is observed.
 
@@ -86,8 +93,7 @@ Battery power only; on USB power nothing sleeps. The timer counts from the last 
   missed). A new key press restarts 20 ms advertising. Frames since that press are kept (64-frame
   queue) and sent in order once the dongle has enabled both notifications and 50 ms more have
   passed, if the link is back within 5 s; later links send only the current state.
-- 2 h: System OFF, waking on the key interrupt pin through a reset, with the old guards (no
-  USB power, no pairing window, no battery sample running, interrupt line high).
+- No System OFF: link sleep lasts until a key press or USB power.
 
 ## Pairing
 
