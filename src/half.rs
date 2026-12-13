@@ -407,6 +407,7 @@ async fn serve_dongle(connection: &nrf_softdevice::ble::Connection, server: &Don
     )
     .await;
     Timer::after(Duration::from_millis(READY_SETTLE_MS)).await;
+    set_latency_disabled(connection, false);
     select(
         notify_reports(connection, server),
         notify_battery(connection, server),
@@ -506,6 +507,21 @@ fn set_connection_tx_power(connection: &nrf_softdevice::ble::Connection) {
         },
         raw::NRF_SUCCESS
     );
+}
+
+fn set_latency_disabled(connection: &nrf_softdevice::ble::Connection, disabled: bool) {
+    let Some(handle) = connection.handle() else {
+        return;
+    };
+    let mut option: raw::ble_opt_t = unsafe { core::mem::zeroed() };
+    unsafe {
+        option.gap_opt.slave_latency_disable.conn_handle = handle;
+        option
+            .gap_opt
+            .slave_latency_disable
+            .set_disable(u8::from(disabled));
+        let _ = raw::sd_ble_opt_set(raw::BLE_GAP_OPTS_BLE_GAP_OPT_SLAVE_LATENCY_DISABLE, &option);
+    }
 }
 
 async fn disconnect(connection: &nrf_softdevice::ble::Connection) {
@@ -614,6 +630,7 @@ async fn run_ble(softdevice: &Softdevice, server: &DongleServer, role: Role) -> 
         BATTERY_SUBSCRIBED.reset();
         let _ = gatt_server::set_sys_attrs(&connection, None);
         set_connection_tx_power(&connection);
+        set_latency_disabled(&connection, true);
         let accepted = half_accepts_bond(
             BONDS.matches(0, connection.peer_address()),
             PAIRING.load(Ordering::Acquire),

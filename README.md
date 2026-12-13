@@ -49,11 +49,13 @@ remote `upstream`). Not an official NocFree release.
   of a letter then types that letter once and the link returns; within 10 minutes the link stays;
   on USB nothing sleeps. Power draw in each tier is not measured.
 - 2026-12-13 later: the user found the 2-hour System OFF wake (a reboot) poor, so System OFF was
-  removed; link sleep now lasts until a key press. Built and host-tested, **not flashed**.
-  `NocFreeDirect_ANSI_Left.uf2`
-  `6216fc1fa2e77a699e56fa2b5ffd69cd9f784a1a101ce1de8ae56f35b5379eb2`,
+  removed; link sleep now lasts until a key press. Each new link also turns slave latency off
+  until the dongle is ready, so encryption, service discovery and both CCCD writes are not
+  delayed by up to 30 skipped connection events (expected faster reconnect, not measured).
+  Built and host-tested, **not flashed**. `NocFreeDirect_ANSI_Left.uf2`
+  `6f6836830e52c814e7e969ba7ebbe0688edc86f90617baba34d5d2688f0f1552`,
   `NocFreeDirect_ANSI_Right.uf2`
-  `3852b16072a8ac5e4257bbc04aa3040a4b94f446bfad7f1f4e300b9a6470402f`; dongle unchanged. Physical
+  `304defbe3bce1ceb0a5bb6930bcf7c6d6905f32b65e3049a548f9b20dcfc092a`; dongle unchanged. Physical
   checks: after more than 2 idle hours on battery a key reconnects without a reboot (no boot
   delay). Idle drain over days is not measured; System OFF used to cut it.
 - Next task: one week of daily wireless use with the sleep/wake and range checks above; done when

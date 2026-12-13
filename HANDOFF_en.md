@@ -27,6 +27,7 @@ without explicit user approval, and do not open serial ports of connected device
    measured.
 4. BLE frames carry no pointer data, so mouse keys work only on USB output.
 5. Advertising is staged (20 ms, 250 ms, 1 s). The dongle requests 7.5 ms, latency 30, 2 s timeout.
+   The half disables slave latency from connection until both CCCD writes plus 50 ms.
 6. Fn+Tab and Fn+Backspace type normally; the 5 s hold pairs and stops the key.
 7. Backlight (pin P0_20 low = off) and low-battery LED are gone. Pin P0_20 is driven low as a plain output, assuming low means off as the old inverted PWM did.
 8. The dongle starts its notification receiver after both CCCD writes, so the half waits for
