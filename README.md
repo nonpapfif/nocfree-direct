@@ -52,7 +52,8 @@ remote `upstream`). Not an official NocFree release.
   removed; link sleep now lasts until a key press. Each new link also turns slave latency off
   until the dongle is ready, so encryption, service discovery and both CCCD writes are not
   delayed by up to 30 skipped connection events (expected faster reconnect, not measured).
-  Built and host-tested, **not flashed**. `NocFreeDirect_ANSI_Left.uf2`
+  Built and host-tested; flashed to left and right from `01a4a99` (UF2 copy, both returned on
+  USB and stayed up); dongle unchanged. `NocFreeDirect_ANSI_Left.uf2`
   `6f6836830e52c814e7e969ba7ebbe0688edc86f90617baba34d5d2688f0f1552`,
   `NocFreeDirect_ANSI_Right.uf2`
   `304defbe3bce1ceb0a5bb6930bcf7c6d6905f32b65e3049a548f9b20dcfc092a`; dongle unchanged. Physical
@@ -195,6 +196,14 @@ Only with the owner's approval, one part at a time. Find the part's CDC port by 
 ```
 
 Success needs `Device programmed.` and the part returning as `NocFree Direct Left/Right/Dongle`.
+Wait a few seconds after the bootloader port appears: starting `adafruit-nrfutil` at once failed
+with "Target is not in DFU mode", and one later run printed `Device programmed.` but left the half
+in the bootloader with a partial image.
+
+The bootloader also mounts a UF2 drive named `NocFree &`. Copying the part's UF2 onto it
+(`cp -X firmware/<name>.uf2 "/Volumes/NocFree &/"`) flashes it and resets into the firmware. The
+drive then vanishes, so macOS reports a disk that was not ejected; that is expected. The
+keyboard firmware itself has no storage interface.
 
 ## Restore stock firmware
 
