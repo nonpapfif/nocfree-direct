@@ -1,4 +1,5 @@
 use core::cell::Cell;
+use core::sync::atomic::{AtomicBool, Ordering};
 
 use embassy_futures::select::select;
 use embassy_nrf::Peri;
@@ -6,14 +7,15 @@ use embassy_nrf::gpio::{Flex, Input, OutputDrive, Pin, Pull};
 use embassy_sync::blocking_mutex::Mutex;
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::channel::{Channel, TrySendError};
+use embassy_sync::signal::Signal;
 use embassy_time::{Duration, Instant, Timer};
 use embedded_hal_async::i2c::I2c;
 
 use crate::keymap::{EXPANDER_COUNT, MAX_HALF_KEY_COUNT};
 use crate::pca9555::Pca9555Bus;
 use crate::scanner::{
-    ACTIVE_SCAN_MS, Debouncer, Half, IDLE_SAFETY_SCAN_MS, PortHold, decode_pressed,
-    failure_backoff_ms,
+    ACTIVE_SCAN_MS, Debouncer, Half, PortHold, decode_pressed, failure_backoff_ms,
+    idle_safety_scan_ms,
 };
 
 pub async fn recover_i2c_bus(sda: Peri<'_, impl Pin>, scl: Peri<'_, impl Pin>) {
@@ -94,6 +96,8 @@ pub async fn run<I, const N: usize>(
     mut expanders: Pca9555Bus<I>,
     mut interrupt: Input<'_>,
     state: &KeyState<N>,
+    link_asleep: &AtomicBool,
+    link_woke: &Signal<CriticalSectionRawMutex, ()>,
 ) -> !
 where
     I: I2c,
@@ -138,12 +142,14 @@ where
 
         if update.active {
             Timer::at(scan_started + Duration::from_millis(ACTIVE_SCAN_MS as u64)).await;
-        } else {
+        } else if let Some(ms) = idle_safety_scan_ms(link_asleep.load(Ordering::Acquire)) {
             let _ = select(
                 interrupt.wait_for_low(),
-                Timer::after(Duration::from_millis(IDLE_SAFETY_SCAN_MS as u64)),
+                Timer::after(Duration::from_millis(ms as u64)),
             )
             .await;
+        } else {
+            let _ = select(interrupt.wait_for_low(), link_woke.wait()).await;
         }
     }
 }

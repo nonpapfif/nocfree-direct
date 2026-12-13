@@ -35,6 +35,15 @@ remote `upstream`). Not an official NocFree release.
   `Fn+Tab` 5 s still pairs. Rollback: the deployed `859c261` UF2s
   (`git show 859c261:firmware/<name>.uf2`; left `57f73a440a9d2a94…`, right
   `d43f76765d3eee4b…`).
+- 2026-12-13 sleep tier (includes the review fixes above), built and host-tested. Halves only;
+  the dongle UF2 is unchanged. `NocFreeDirect_ANSI_Left.uf2`
+  `62325844de0ba0da2c48ce4fcee096a04b87c23ec32af34f5350d6cf41d1488d`,
+  `NocFreeDirect_ANSI_Right.uf2`
+  `8169991f9a520c6590ef29377fa62445d0ffc16c425758b87fde623301627d68`. See Power. Physical checks
+  per half, on battery: after 10 idle minutes battery-bar shows that half disconnected; one tap
+  of a letter then types that letter once and the link returns; within 10 minutes the link stays;
+  on USB nothing sleeps; after 2 idle hours a key boots the half (that first key may be lost, as
+  before). Power draw in each tier is not measured.
 - Next task: one week of daily wireless use with the sleep/wake and range checks above; done when
   no stuck key, no lost pairing and no missed right-half key is observed.
 
@@ -59,6 +68,21 @@ profile switching.
 - The dongle is a BLE central with one link per role (left, right). It keeps the latest frame
   of each role and sends one merged USB report: modifiers and key bitmaps are OR-ed, and the
   consumer usage is the most recent non-zero one. A disconnect clears that role at once.
+
+## Power
+
+Battery power only; on USB power nothing sleeps. The timer counts from the last new key press
+(releases and held keys do not count).
+
+- 0-10 min: connected or advertising as usual.
+- 10 min: link sleep. The half drops the dongle link and stops advertising but stays in System ON
+  with RAM kept. Key scanning waits on the expander interrupt only (no 250 ms safety scan; the
+  PCA9555 INT line stays low until read and the GPIO wait is level-based, so a press is not
+  missed). A new key press restarts 20 ms advertising. Frames since that press are kept (64-frame
+  queue) and sent in order once the dongle has enabled both notifications and 50 ms more have
+  passed, if the link is back within 5 s; later links send only the current state.
+- 2 h: System OFF, waking on the key interrupt pin through a reset, with the old guards (no
+  USB power, no pairing window, no battery sample running, interrupt line high).
 
 ## Pairing
 

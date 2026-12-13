@@ -1,7 +1,7 @@
 use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering};
 
 use embassy_futures::join::{join, join3, join5};
-use embassy_futures::select::{Either, Either3, select, select3};
+use embassy_futures::select::{Either, Either3, Either4, select, select3, select4};
 use embassy_nrf::Peri;
 use embassy_nrf::gpio::{Flex, Input, Level, Output, OutputDrive, Pull};
 use embassy_nrf::interrupt::typelevel::Binding;
@@ -48,7 +48,10 @@ use crate::platform::{
     reboot_application, reboot_to_bootloader, softdevice_config, try_system_off, update_usb_power,
     usb_power_detected,
 };
-use crate::power_policy::{DEEP_SLEEP_PREP_MS, DEEP_SLEEP_SECS, should_system_off};
+use crate::power_policy::{
+    DEEP_SLEEP_PREP_MS, IdleTier, idle_tier, next_check_ms, replays_wake_frames, should_link_sleep,
+    should_system_off,
+};
 use crate::report::{Command, ReportEngine};
 use crate::scanner::{Half, half_snapshot};
 use crate::status_led::{LED_TICK_MS, pairing_led_on};
@@ -62,12 +65,15 @@ const NOTIFICATION_RETRIES: u8 = 40;
 const SECURITY_POLLS: u32 = 250;
 const PAIRING_SECURITY_POLLS: u32 = 1_500;
 const MAINTENANCE_MS: u64 = 20;
+const READY_TIMEOUT_MS: u64 = 1_000;
+const READY_SETTLE_MS: u64 = 50;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum BleEvent {
     OutputChanged,
     Pair,
     Restart,
+    Sleep,
 }
 
 static KEYS: KeyState<32> = KeyState::new();
@@ -85,15 +91,37 @@ static ADV_EPOCH_MS: AtomicU32 = AtomicU32::new(0);
 static BONDS: BondStore<1> = BondStore::new();
 static PAIRING: AtomicBool = AtomicBool::new(false);
 static SECURITY: SlotSecurity<1> = SlotSecurity::new(&BONDS, 0, &PAIRING);
-static POWER_ACTIVITY: Signal<CriticalSectionRawMutex, ()> = Signal::new();
+static LINK_SLEEP: Signal<CriticalSectionRawMutex, ()> = Signal::new();
+static LINK_ASLEEP: AtomicBool = AtomicBool::new(false);
+static LINK_WOKE: Signal<CriticalSectionRawMutex, ()> = Signal::new();
+static LAST_PRESS_MS: AtomicU32 = AtomicU32::new(0);
+static WAKE_PENDING: AtomicBool = AtomicBool::new(false);
+static WAKE_MS: AtomicU32 = AtomicU32::new(0);
+
+fn now_ms32() -> u32 {
+    Instant::now().as_millis() as u32
+}
+
+fn ms_since(epoch: &AtomicU32) -> u64 {
+    u64::from(now_ms32().wrapping_sub(epoch.load(Ordering::Acquire)))
+}
+
+fn sleep_due() -> bool {
+    idle_tier(ms_since(&LAST_PRESS_MS)) != IdleTier::Active
+        && should_link_sleep(usb_power_detected(), pairing_window_open())
+}
+
+fn key_pressed() {
+    LAST_PRESS_MS.store(now_ms32(), Ordering::Release);
+    ADV_RESTART.signal(());
+}
 
 fn restart_advertising() {
-    ADV_EPOCH_MS.store(Instant::now().as_millis() as u32, Ordering::Release);
+    ADV_EPOCH_MS.store(now_ms32(), Ordering::Release);
 }
 
 fn advertising_elapsed_ms() -> u64 {
-    let now = Instant::now().as_millis() as u32;
-    u64::from(now.wrapping_sub(ADV_EPOCH_MS.load(Ordering::Acquire)))
+    ms_since(&ADV_EPOCH_MS)
 }
 
 fn pairing_window_open() -> bool {
@@ -157,8 +185,7 @@ async fn process_keys(half: Half) -> ! {
         if pressed == 0 {
             let value = KEYS.wait_changed().await;
             if value != 0 {
-                POWER_ACTIVITY.signal(());
-                ADV_RESTART.signal(());
+                key_pressed();
             }
             pressed = value;
         } else if let Either::First(value) = select(
@@ -168,8 +195,7 @@ async fn process_keys(half: Half) -> ! {
         .await
         {
             if value & !pressed != 0 {
-                POWER_ACTIVITY.signal(());
-                ADV_RESTART.signal(());
+                key_pressed();
             }
             pressed = value;
         }
@@ -265,8 +291,12 @@ async fn notify_reports(connection: &nrf_softdevice::ble::Connection, server: &D
     let mut sequence = 0_u16;
     let mut last = ReportFrame::EMPTY;
     let mut unsent = false;
-    SUBSCRIBED.wait().await;
-    OUTPUT.synchronize_ble();
+    if !replays_wake_frames(
+        WAKE_PENDING.swap(false, Ordering::AcqRel),
+        ms_since(&WAKE_MS),
+    ) {
+        OUTPUT.synchronize_ble();
+    }
     loop {
         let frame = match select(
             OUTPUT.wait_ble(),
@@ -298,7 +328,6 @@ async fn notify_reports(connection: &nrf_softdevice::ble::Connection, server: &D
 }
 
 async fn notify_battery(connection: &nrf_softdevice::ble::Connection, server: &DongleServer) {
-    BATTERY_SUBSCRIBED.wait().await;
     let mut last = None;
     loop {
         let percent = BATTERY.load(Ordering::Acquire);
@@ -377,6 +406,21 @@ where
     }
 }
 
+async fn serve_dongle(connection: &nrf_softdevice::ble::Connection, server: &DongleServer) {
+    SUBSCRIBED.wait().await;
+    let _ = with_timeout(
+        Duration::from_millis(READY_TIMEOUT_MS),
+        BATTERY_SUBSCRIBED.wait(),
+    )
+    .await;
+    Timer::after(Duration::from_millis(READY_SETTLE_MS)).await;
+    select(
+        notify_reports(connection, server),
+        notify_battery(connection, server),
+    )
+    .await;
+}
+
 fn usb_feature_data() -> [u8; 4] {
     let role = if OWN_ROLE.load(Ordering::Relaxed) == 0 {
         Role::Left
@@ -387,16 +431,23 @@ fn usb_feature_data() -> [u8; 4] {
 }
 
 async fn wait_any_event() -> BleEvent {
-    match select3(
-        OUTPUT_CHANGED.wait(),
-        PAIR_REQUEST.wait(),
-        ADV_RESTART.wait(),
-    )
-    .await
-    {
-        Either3::First(()) => BleEvent::OutputChanged,
-        Either3::Second(()) => BleEvent::Pair,
-        Either3::Third(()) => BleEvent::Restart,
+    loop {
+        let event = match select4(
+            OUTPUT_CHANGED.wait(),
+            PAIR_REQUEST.wait(),
+            ADV_RESTART.wait(),
+            LINK_SLEEP.wait(),
+        )
+        .await
+        {
+            Either4::First(()) => BleEvent::OutputChanged,
+            Either4::Second(()) => BleEvent::Pair,
+            Either4::Third(()) => BleEvent::Restart,
+            Either4::Fourth(()) => BleEvent::Sleep,
+        };
+        if event != BleEvent::Sleep || sleep_due() {
+            return event;
+        }
     }
 }
 
@@ -410,12 +461,36 @@ async fn wait_link_event() -> BleEvent {
     }
 }
 
+fn mark_wake() {
+    WAKE_MS.store(now_ms32(), Ordering::Release);
+    WAKE_PENDING.store(true, Ordering::Release);
+}
+
 fn apply_event(event: BleEvent) {
-    if event == BleEvent::Pair {
-        BONDS.clear(0);
-        PAIRING.store(true, Ordering::Release);
+    match event {
+        BleEvent::Sleep if sleep_due() => {
+            LINK_ASLEEP.store(true, Ordering::Release);
+            OUTPUT.synchronize_ble();
+            return;
+        }
+        BleEvent::Sleep => mark_wake(),
+        BleEvent::Pair => {
+            BONDS.clear(0);
+            PAIRING.store(true, Ordering::Release);
+        }
+        BleEvent::OutputChanged | BleEvent::Restart => {}
     }
     restart_advertising();
+}
+
+fn wake_link(event: BleEvent) {
+    LINK_ASLEEP.store(false, Ordering::Release);
+    LINK_WOKE.signal(());
+    if event == BleEvent::Restart {
+        OUTPUT.synchronize_ble();
+        mark_wake();
+    }
+    apply_event(event);
 }
 
 fn on_server_event(event: DongleServerEvent) {
@@ -495,6 +570,13 @@ async fn run_ble(softdevice: &Softdevice, server: &DongleServer, role: Role) -> 
     PAIRING.store(!BONDS.has_peer(0), Ordering::Release);
     restart_advertising();
     loop {
+        if LINK_ASLEEP.load(Ordering::Acquire) {
+            let event = wait_any_event().await;
+            if event != BleEvent::Sleep {
+                wake_link(event);
+            }
+            continue;
+        }
         if OUTPUT.output() != OutputKind::Ble {
             apply_event(wait_any_event().await);
             continue;
@@ -551,10 +633,7 @@ async fn run_ble(softdevice: &Softdevice, server: &DongleServer, role: Role) -> 
         let event = match secured {
             Ok(true) => match select3(
                 gatt_server::run(&connection, server, on_server_event),
-                select(
-                    notify_reports(&connection, server),
-                    notify_battery(&connection, server),
-                ),
+                serve_dongle(&connection, server),
                 wait_link_event(),
             )
             .await
@@ -566,7 +645,9 @@ async fn run_ble(softdevice: &Softdevice, server: &DongleServer, role: Role) -> 
             Err(event) => Some(event),
         };
         disconnect(&connection).await;
-        ADV_RESTART.reset();
+        if event != Some(BleEvent::Sleep) {
+            ADV_RESTART.reset();
+        }
         if let Some(event) = event {
             apply_event(event);
         } else if accepted {
@@ -607,29 +688,23 @@ fn may_sleep(wake_pin: usize) -> bool {
     )
 }
 
-async fn run_deep_sleep(wake_pin: usize) -> ! {
+fn system_off_due(wake_pin: usize) -> bool {
+    idle_tier(ms_since(&LAST_PRESS_MS)) == IdleTier::SystemOff && may_sleep(wake_pin)
+}
+
+async fn run_power_tiers(wake_pin: usize) -> ! {
     loop {
-        while with_timeout(Duration::from_secs(DEEP_SLEEP_SECS), POWER_ACTIVITY.wait())
-            .await
-            .is_ok()
-        {}
-        loop {
-            if may_sleep(wake_pin) {
-                Timer::after(Duration::from_millis(DEEP_SLEEP_PREP_MS)).await;
-                if POWER_ACTIVITY.try_take().is_some() {
-                    break;
-                }
-                if may_sleep(wake_pin) {
-                    try_system_off(wake_pin);
-                }
-            }
-            if with_timeout(Duration::from_secs(1), POWER_ACTIVITY.wait())
-                .await
-                .is_ok()
-            {
-                break;
+        let idle_ms = ms_since(&LAST_PRESS_MS);
+        if !LINK_ASLEEP.load(Ordering::Acquire) && sleep_due() {
+            LINK_SLEEP.signal(());
+        }
+        if system_off_due(wake_pin) {
+            Timer::after(Duration::from_millis(DEEP_SLEEP_PREP_MS)).await;
+            if system_off_due(wake_pin) {
+                try_system_off(wake_pin);
             }
         }
+        Timer::after(Duration::from_millis(next_check_ms(idle_ms))).await;
     }
 }
 
@@ -774,7 +849,14 @@ where
                 usb_device.run(),
                 cdc_recovery(cdc),
                 run_usb_reports(keyboard, consumer),
-                hardware_scanner::run(half, expanders, key_interrupt, &KEYS),
+                hardware_scanner::run(
+                    half,
+                    expanders,
+                    key_interrupt,
+                    &KEYS,
+                    &LINK_ASLEEP,
+                    &LINK_WOKE,
+                ),
                 process_keys(half),
             ),
             join5(
@@ -782,7 +864,7 @@ where
                 run_ble(softdevice, &server, role),
                 run_storage(flash, &BONDS),
                 run_status_leds(red_status, blue_status),
-                run_deep_sleep(wake_pin),
+                run_power_tiers(wake_pin),
             ),
             run_battery(irqs, peripherals.SAADC, peripherals.P0_04, battery_enable),
         ),

@@ -10,6 +10,14 @@ pub const DEBOUNCE_PRESS_MS: u16 = 5;
 pub const DEBOUNCE_RELEASE_MS: u16 = 5;
 pub const PORT_HOLD_MS: u16 = 100;
 
+pub const fn idle_safety_scan_ms(link_asleep: bool) -> Option<u16> {
+    if link_asleep {
+        None
+    } else {
+        Some(IDLE_SAFETY_SCAN_MS)
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Half {
     Left,
@@ -372,5 +380,11 @@ mod tests {
     fn idle_safety_scan_is_much_slower_than_the_old_poll() {
         assert_eq!(IDLE_SAFETY_SCAN_MS, 250);
         assert!(IDLE_SAFETY_SCAN_MS >= IDLE_SCAN_MS * 20);
+    }
+
+    #[test]
+    fn link_sleep_waits_on_the_key_interrupt_alone() {
+        assert_eq!(idle_safety_scan_ms(false), Some(IDLE_SAFETY_SCAN_MS));
+        assert_eq!(idle_safety_scan_ms(true), None);
     }
 }

@@ -20,16 +20,18 @@ without explicit user approval, and do not open serial ports of connected device
 1. SoftDevice RAM fits: on 2026-12-11 all three binaries booted on hardware and both halves
    connected to the dongle at the same time. The exact required RAM start was not read.
 2. VBUS means USB power, not USB enumeration. A charger on a half selects USB output.
-3. Each half enters system off after 5 idle minutes on battery, waking on its key interrupt pin
-   (right P0_05, left P0_31). Not yet checked on hardware.
+3. On battery each half drops its link after 10 idle minutes (System ON, key-interrupt wake,
+   frames since the wake key replayed if the link returns within 5 s) and enters System OFF
+   after 2 idle hours, waking on its key interrupt pin (right P0_05, left P0_31). Not yet
+   checked on hardware; reconnect time and tier currents are not measured.
 4. BLE frames carry no pointer data, so mouse keys work only on USB output.
 5. Advertising is staged (20 ms, 250 ms, 1 s). The dongle requests 7.5 ms, latency 30, 2 s timeout.
 6. Fn+Tab and Fn+Backspace type normally; the 5 s hold pairs and stops the key.
 7. Backlight (pin P0_20 low = off) and low-battery LED are gone. Pin P0_20 is driven low as a plain output, assuming low means off as the old inverted PWM did.
-8. A tap that starts and ends before the dongle receives the first frame of a link is lost;
-   frames are absolute state, nothing is queued. The dongle starts its notification receiver
-   after both CCCD writes, so the first report notification of a link can be dropped; a held
-   key is resent within 200 ms. A tap pressed and released inside that gap is lost.
+8. The dongle starts its notification receiver after both CCCD writes, so the half waits for
+   both writes (battery one up to 1 s) and 50 ms before its first report. Outside a link-sleep
+   wake, a new link sends only the current state, so a tap made while disconnected is lost.
+   A wake replay holds at most 64 frames (32 taps); older frames are dropped first.
 9. Bond writes erase the slot page and then write it. Power loss between the two loses that
    bond, and the role needs pairing again.
 10. `embassy-nrf` feature `nfc-pins-as-gpio` and its default reset-pin setup write UICR at boot

@@ -7,13 +7,16 @@ use embassy_sync::channel::{Channel, TrySendError};
 use crate::output_policy::{Output, OutputSwitch};
 pub use crate::report::ReportFrame;
 
-type Queue = Channel<CriticalSectionRawMutex, ReportFrame, 16>;
+pub const USB_QUEUE_FRAMES: usize = 16;
+pub const BLE_QUEUE_FRAMES: usize = 64;
+
+type Queue<const N: usize> = Channel<CriticalSectionRawMutex, ReportFrame, N>;
 
 pub struct OutputRouter {
     latest: Mutex<CriticalSectionRawMutex, Cell<ReportFrame>>,
     switch: Mutex<CriticalSectionRawMutex, RefCell<OutputSwitch>>,
-    usb_queue: Queue,
-    ble_queue: Queue,
+    usb_queue: Queue<USB_QUEUE_FRAMES>,
+    ble_queue: Queue<BLE_QUEUE_FRAMES>,
 }
 
 impl OutputRouter {
@@ -85,7 +88,7 @@ impl Default for OutputRouter {
     }
 }
 
-fn enqueue_latest(queue: &Queue, frame: ReportFrame) {
+fn enqueue_latest<const N: usize>(queue: &Queue<N>, frame: ReportFrame) {
     let mut pending = frame;
     loop {
         match queue.try_send(pending) {

@@ -130,7 +130,7 @@ class RepositoryContractTests(unittest.TestCase):
         half = read("src/half.rs")
         dongle = read("src/bin/dongle.rs")
         descriptor = read("src/usb_descriptor.rs")
-        self.assertIn("BATTERY_SUBSCRIBED.wait().await", half)
+        self.assertIn("BATTERY_SUBSCRIBED.wait()", half)
         self.assertIn("single_ended(pin.reborrow())", half)
         self.assertIn("drop(saadc)", half)
         self.assertIn("battery_cccd_write(true)", dongle)
@@ -163,7 +163,7 @@ class RepositoryContractTests(unittest.TestCase):
         self.assertIn("expanders.configure_and_verify().await.is_err()", scanner)
         self.assertIn("failure_backoff_ms(fail_streak)", scanner)
         self.assertIn("interrupt.wait_for_low()", scanner)
-        self.assertIn("IDLE_SAFETY_SCAN_MS", scanner)
+        self.assertIn("idle_safety_scan_ms(", scanner)
         self.assertNotIn("core::future::pending", scanner)
 
     def test_halves_recover_i2c_before_starting_twim(self) -> None:
