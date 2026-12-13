@@ -37,7 +37,9 @@ remote `upstream`). Not an official NocFree release.
   `d43f76765d3eee4b…`).
 - 2026-12-13 sleep tier (includes the review fixes above), built and host-tested, and flashed
   to left and right from `35fbd5e` (both returned on USB); the dongle UF2 is unchanged and was
-  not flashed. Physical checks below are pending. `NocFreeDirect_ANSI_Left.uf2`
+  not flashed. User report: after a break of more than 10 minutes on battery the board
+  reconnected quickly on the first key. Not yet confirmed: whether the wake key itself was
+  typed, the link actually dropping (battery-bar), and the other checks below. `NocFreeDirect_ANSI_Left.uf2`
   `62325844de0ba0da2c48ce4fcee096a04b87c23ec32af34f5350d6cf41d1488d`,
   `NocFreeDirect_ANSI_Right.uf2`
   `8169991f9a520c6590ef29377fa62445d0ffc16c425758b87fde623301627d68`. See Power. Physical checks
