@@ -1,6 +1,6 @@
 # Repository working rules
 
-Apply `$project-standards`. Verification: `python3 -B tools/build_release.py --layout ANSI --dongle` with the environment in README.md (Build). Hardware status, flashing and stock restore are in README.md and RECOVERY.md.
+Apply `$project-standards`. Verification: `python3 -B tools/build_release.py --layout ANSI --dongle` with the environment in DEVELOPMENT.md (Build). Hardware status, flashing and stock restore are in DEVELOPMENT.md and RECOVERY.md. README.md is the bilingual (Korean and English) user guide.
 
 1. Reliability comes before new features.
 2. Preserve independent DFU and stock-recovery paths for both halves.

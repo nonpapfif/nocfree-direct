@@ -1,225 +1,245 @@
 # NocFree Direct
 
-Independent `no_std` Rust firmware for the nRF52833-based NocFree & ANSI split keyboard
-(Embassy plus nrf-softdevice S140 7.3.0). Fork of
-[`jhkim0218/Nocfree-and-ZMK-rust`](https://github.com/jhkim0218/Nocfree-and-ZMK-rust) (MIT, git
-remote `upstream`). Not an official NocFree release.
+Unofficial direct-dongle firmware for the NocFree & split keyboard, by Elsholtzia.
 
-## Status
+[한국어](#한국어) · [English](#english)
 
-- Project: active. Work branch `direct-dongle`, merged to `master`.
-- 2026-12-11: left, right and dongle flashed from commit `ed0da32` artifacts on one ANSI set
-  (macOS). Verified by the user: wired typing on each half, wireless first-time pairing of both
-  halves to the dongle, typing and cross-half Cmd/Shift through the dongle.
-- 2026-12-11 later: all three reflashed from `859c261` (battery report, plain Caps Lock). The
-  feature report read back from all three parts on USB (left/right 100 %, charging).
-- Battery over BLE verified: with both halves unplugged the dongle feature report gave left/right
-  100 %, not charging (read by battery-bar).
-- User verified Caps Lock input switching and no wireless drops in first use.
-- Not yet verified: percent calibration, deep sleep and wake, reconnect after sleep, long-run stability, battery life,
-  desk-distance range, stale-key release on a dropped link.
-- macOS does not share Shift/Cmd between two USB keyboards. In wired mode (both halves on USB)
-  cross-half modifiers need Karabiner-Elements, which merges devices into one virtual keyboard.
-  The dongle merges in firmware, so wireless mode needs nothing.
-- 2026-12-13 review fixes, built and host-tested, **not flashed**. Halves only; the dongle UF2
-  is byte-identical to the deployed one. `NocFreeDirect_ANSI_Left.uf2`
-  `1d2f43aba35cf7d989ace10b048722ae25fbc84ac091961b7f0db5651fa2403d`,
-  `NocFreeDirect_ANSI_Right.uf2`
-  `1dc95fabbed764399d6b2d5da454aa3b21c9b10d4520cd15ccb8dc037077afae`. Changes: an expander port
-  that fails to read keeps its last value for up to 100 ms and then reads as released (no repeat
-  press on a short I2C error, no held key while the bus is down); Fn must stay held for the whole
-  3 s / 5 s hold; a BLE frame that was not delivered is resent after 200 ms. Physical checks
-  after flashing a half: normal typing and Caps Lock on USB and wireless; `Fn+5` (right `Fn+0`)
-  held 3 s enters the bootloader; Fn released after 1 s with `5` still held for 5 s does
-  nothing; `Fn+Tab` released Fn after 1 s with Tab held 6 s types Tab and does not pair; full
-  `Fn+Tab` 5 s still pairs. Rollback: the deployed `859c261` UF2s
-  (`git show 859c261:firmware/<name>.uf2`; left `57f73a440a9d2a94…`, right
-  `d43f76765d3eee4b…`).
-- 2026-12-13 sleep tier (includes the review fixes above), built and host-tested, and flashed
-  to left and right from `35fbd5e` (both returned on USB); the dongle UF2 is unchanged and was
-  not flashed. User report: after a break of more than 10 minutes on battery the board
-  reconnected quickly on the first key. Not yet confirmed: whether the wake key itself was
-  typed (the user thinks the first key was lost; cause not yet found) and the other checks
-  below. A host log of the dongle battery report showed both links drop on idle (left 17:12:20,
-  right 17:12:22) and stay down. `NocFreeDirect_ANSI_Left.uf2`
-  `62325844de0ba0da2c48ce4fcee096a04b87c23ec32af34f5350d6cf41d1488d`,
-  `NocFreeDirect_ANSI_Right.uf2`
-  `8169991f9a520c6590ef29377fa62445d0ffc16c425758b87fde623301627d68`. See Power. Physical checks
-  per half, on battery: after 10 idle minutes battery-bar shows that half disconnected; one tap
-  of a letter then types that letter once and the link returns; within 10 minutes the link stays;
-  on USB nothing sleeps. Power draw in each tier is not measured.
-- 2026-12-13 later: the user found the 2-hour System OFF wake (a reboot) poor, so System OFF was
-  removed; link sleep now lasts until a key press. Each new link also turns slave latency off
-  until the dongle is ready, so encryption, service discovery and both CCCD writes are not
-  delayed by up to 30 skipped connection events (expected faster reconnect, not measured).
-  Built and host-tested; flashed to left and right from `01a4a99` (UF2 copy, both returned on
-  USB and stayed up); dongle unchanged. `NocFreeDirect_ANSI_Left.uf2`
-  `6f6836830e52c814e7e969ba7ebbe0688edc86f90617baba34d5d2688f0f1552`,
-  `NocFreeDirect_ANSI_Right.uf2`
-  `304defbe3bce1ceb0a5bb6930bcf7c6d6905f32b65e3049a548f9b20dcfc092a`; dongle unchanged. Physical
-  checks: after more than 2 idle hours on battery a key reconnects without a reboot (no boot
-  delay). Idle drain over days is not measured; System OFF used to cut it.
-- Next task: one week of daily wireless use with the sleep/wake and range checks above; done when
-  no stuck key, no lost pairing and no missed right-half key is observed.
+> **Unofficial. Use at your own risk.** Not made, checked or supported by the NocFree vendor.
+> Provided "as is" under the MIT license, with no warranty.
 
-## Design
+---
 
-Every half is a complete keyboard. There is no split link, no host Bluetooth HID, and no
-profile switching.
+## 한국어
 
-- Each half scans only its own keys and runs the keymap for those keys. Its Fn layer is
-  activated only by its own Fn key (left raw 32, right raw 79).
-- Output follows USB power on that half:
-  - USB power present: the half enumerates as a USB HID keyboard (plus consumer and pointer)
-    named `NocFree Direct Left` or `NocFree Direct Right`, with a CDC port for the 1200-baud
-    bootloader touch. BLE is off.
-  - USB power absent: the half is an encrypted, bonded BLE peripheral of the dongle at +8 dBm.
-    It sends absolute sequenced report frames (modifiers, NKRO bitmap, consumer) only after the
-    dongle has enabled notifications, and resends a held frame every 200 ms. Connection: 7.5 ms
-    interval, latency 30, 2 s supervision timeout. Advertising: 20 ms for 10 s after a disconnect or
-    key press, then 250 ms for 50 s, then 1 s. Its
-    advertisement carries the half role and whether it is in pairing mode.
-  - Switching releases all keys on the output that was left.
-- The dongle is a BLE central with one link per role (left, right). It keeps the latest frame
-  of each role and sends one merged USB report: modifiers and key bitmaps are OR-ed, and the
-  consumer usage is the most recent non-zero one. A disconnect clears that role at once.
+### 무엇인가요
 
-## Power
+NocFree & (ANSI) 분할 키보드용 비공식 Rust 펌웨어입니다.
 
-Battery power only; on USB power nothing sleeps. The timer counts from the last new key press
-(releases and held keys do not count).
+- 왼쪽과 오른쪽이 각각 2.4G 동글에 직접 BLE로 연결됩니다. 오른쪽 입력이 왼쪽을 거치지
+  않습니다.
+- 동글이 두 쪽의 입력을 하나의 USB 키보드로 합칩니다. 양쪽을 오가는 Shift·Cmd 조합이
+  그대로 동작합니다.
+- 반쪽에 USB 케이블을 꽂으면 그 반쪽은 유선 USB 키보드로 동작합니다.
+- nRF52833, Embassy, nrf-softdevice S140 7.3.0 기반입니다.
 
-- 0-10 min: connected or advertising as usual.
-- 10 min: link sleep. The half drops the dongle link and stops advertising but stays in System ON
-  with RAM kept. Key scanning waits on the expander interrupt only (no 250 ms safety scan; the
-  PCA9555 INT line stays low until read and the GPIO wait is level-based, so a press is not
-  missed). A new key press restarts 20 ms advertising. Frames since that press are kept (64-frame
-  queue) and sent in order once the dongle has enabled both notifications and 50 ms more have
-  passed, if the link is back within 5 s; later links send only the current state.
-- No System OFF: link sleep lasts until a key press or USB power.
+### 먼저 읽어 주세요
 
-## Pairing
+- 제조사 공식 펌웨어가 아닙니다. 설치와 사용의 책임은 본인에게 있습니다.
+- ANSI 한 세트(macOS)에서만 실제로 검증했습니다. ISO, JIS, KR 빌드는 없습니다.
+- 아직 검증하지 않은 것: 배터리 수명, 장기 안정성, 사용 거리, 배터리 % 보정.
+- 설치 전에 [RECOVERY.md](RECOVERY.md)와 아래 "복구"를 읽어 두세요.
 
-The dongle bonds one left and one right half. Hold `Fn+Tab` on the left or `Fn+Backspace` on
-the right for 5 seconds. That half clears its own bond and advertises in pairing mode (a
-never-paired half does this by itself). The dongle replaces the bond of that role only when
-the half advertises pairing mode. Pairing-mode advertising stops after 120 s; a key press restarts it. While pairing, the left blue LED (right red LED) blinks briefly once a second. All LEDs are otherwise off.
+### 기존 펌웨어와 다른 점
 
-## Keys that stay half-local
+- 컴퓨터와 블루투스로 직접 연결하지 않습니다. 무선은 동글로만 연결됩니다. 프로필 전환이
+  없습니다.
+- 백라이트는 항상 꺼져 있습니다.
+- 없는 기능: NocFree Link 키 리맵, Caps 홀드 레이어, 양쪽에 걸친 Fn 조합, OS 모드 전환
+  (`Fn+M`, `Fn+N`), `Fn+1/2/3` 프로필, `Fn+I` 배터리 텍스트.
+- 양쪽을 모두 USB로 연결하면 컴퓨터에는 키보드 두 대로 보입니다. macOS는 키보드 사이에
+  Shift·Cmd를 공유하지 않으므로 Karabiner-Elements가 필요합니다. 무선(동글)에서는 필요
+  없습니다.
+- 배터리 잔량은 HID feature report로만 제공됩니다. 형식은 [DEVELOPMENT.md](DEVELOPMENT.md)에
+  있습니다.
 
-| Key (with own Fn) | Action |
+### 다운로드
+
+[Releases](https://github.com/nonpapfif/nocfree-direct/releases)에서 받습니다. 같은 파일이
+`firmware/` 폴더에도 있습니다.
+
+| 파일 | 대상 | 용도 |
+|---|---|---|
+| `NocFreeDirect_ANSI_Left.uf2` | 왼쪽 | UF2 드라이브 복사 |
+| `NocFreeDirect_ANSI_Right.uf2` | 오른쪽 | UF2 드라이브 복사 |
+| `NocFreeDirect_Dongle.uf2` | 동글 | UF2 드라이브 복사 (동글에서는 미확인, DFU 권장) |
+| `NocFreeDirect_ANSI_Left_DFU.zip` | 왼쪽 | serial DFU |
+| `NocFreeDirect_ANSI_Right_DFU.zip` | 오른쪽 | serial DFU |
+| `NocFreeDirect_Dongle_DFU.zip` | 동글 | serial DFU |
+
+세 부품(왼쪽, 오른쪽, 동글)을 모두 이 펌웨어로 바꿔야 합니다.
+
+### 설치 (macOS에서 확인)
+
+한 번에 한 부품씩 진행합니다.
+
+1. `adafruit-nrfutil`을 설치합니다: `python3 -m pip install adafruit-nrfutil==0.5.3.post16`
+2. 부품을 USB로 연결하고 시리얼 포트를 찾습니다. 연결 전후로 `ls /dev/cu.usbmodem*`를
+   비교하세요. 다른 부품의 포트를 건드리지 않도록 주의하세요.
+3. 포트를 1200 baud로 열어 부트로더로 들어갑니다:
+   `stty -f /dev/cu.usbmodemXXXX 1200`
+4. 몇 초 기다린 뒤 그 부품의 DFU 파일을 보냅니다. 바로 실행하면 실패할 수 있습니다.
+
+   ```text
+   adafruit-nrfutil dfu serial --package NocFreeDirect_ANSI_Left_DFU.zip \
+     --port /dev/cu.usbmodemXXXX --baudrate 115200
+   ```
+
+5. `Device programmed.`가 나오고 부품이 `NocFree Direct Left`(`Right`, `Dongle`)로 다시
+   나타나면 성공입니다.
+
+이 펌웨어가 설치된 뒤에는 반쪽을 더 쉽게 업데이트할 수 있습니다. 왼쪽은 `Fn+5`, 오른쪽은
+`Fn+0`을 3초 누르면 `NocFree &` 드라이브가 나타납니다. 맞는 UF2 파일을 복사하면 됩니다:
+`cp -X NocFreeDirect_ANSI_Left.uf2 "/Volumes/NocFree &/"`. 복사 후 드라이브가 사라지며
+"디스크를 꺼내지 않았다"는 경고가 뜨는데, 정상입니다.
+
+Windows와 Linux도 같은 순서이지만 포트 이름이 다르고, 직접 테스트하지는 않았습니다.
+
+### 페어링
+
+- 처음 설치한 반쪽은 USB를 빼면 스스로 페어링 모드가 되고 동글과 연결됩니다. 연결되지
+  않으면 아래 키로 다시 페어링하세요.
+- 다시 페어링하려면 왼쪽은 `Fn+Tab`, 오른쪽은 `Fn+Backspace`를 5초 누릅니다.
+- 페어링 중에는 왼쪽 파란 LED(오른쪽 빨간 LED)가 1초마다 짧게 깜빡입니다. 120초 뒤 멈추며,
+  키를 누르면 다시 시작합니다.
+
+### 키
+
+| 키 | 동작 |
 |---|---|
-| `Fn+Esc` (left) | restart this half |
-| `Fn+5` (left), `Fn+0` or `Fn+Delete` (right), both held 3 s | this half to UF2 bootloader |
-| `Fn+F1..F12` | media, volume, brightness, Task View (left F3, F4), browser keys |
-| `Fn+Tab` (left) | types Tab, both held 5 s pairs |
-| `Fn+Backspace` (right) | types Backspace, both held 5 s pairs |
-| Caps Lock (left) | plain key: Caps Lock down on press, up on release, no tap-hold |
+| `Fn+Esc` (왼쪽) | 왼쪽 재시작 |
+| `Fn+5` (왼쪽), `Fn+0` 또는 `Fn+Delete` (오른쪽), 3초 | 그 반쪽 UF2 부트로더 |
+| `Fn+Tab` (왼쪽), `Fn+Backspace` (오른쪽), 5초 | 그 반쪽 다시 페어링 |
+| `Fn+F1..F12` | 미디어, 볼륨, 밝기, 브라우저 키 |
+| Caps Lock | 일반 키 (홀드 기능 없음) |
 
-Releasing Fn cancels a 3 s or 5 s hold; the key keeps its action, and a new hold starts when Fn
-is pressed again.
+Fn은 같은 반쪽의 키에만 적용됩니다.
 
-Dropped: cross-half Fn combos, the Caps hold layer (arrows, Home, End, mouse movement, wheel and
-buttons), OS mode switching (`Fn+M`, `Fn+N`), `Fn+1/2/3` profiles,
-the battery text (`Fn+I`), NocFree Link remapping, and the backlight (pins are driven off).
-Battery percent is reported to host apps only (see Battery report).
+### 전원
 
-## Battery report
+배터리로 쓸 때 마지막 키 입력 후 10분이 지나면 동글 연결을 끊고 대기합니다. 아무 키나
+누르면 다시 연결됩니다. USB 전원이 있으면 대기하지 않습니다. 대기 중 소모 전력은 아직
+측정하지 않았습니다.
 
-Each half samples its battery at boot and every 60 s (SAADC on P0_04 through the divider that
-the enable pin P0_31 right or P0_05 left switches on, SAADC enabled only during the sample) and
-keeps a 0-100 percent, 0xFF when unknown. Over BLE the half sends it to the dongle on a separate
-notify characteristic (`f3641502-00b0-4240-ba50-05ca45bf8abc`, one byte) after the dongle enables
-its notifications: at connection, on any change, and at least every 5 minutes. Key frames are not
-affected.
+### 복구
 
-The dongle and each half on USB expose one extra HID interface (last interface, so the keyboard,
-consumer and CDC interfaces keep their numbers): usage page `0xFF60`, usage `0x62`, one Feature
-report with report ID `0x02`. Read it with GET_REPORT (Feature, ID 2). The data is 4 bytes; the
-report on the wire is `02 LL LF RL RF` (host APIs that take the ID separately, such as hidapi
-`get_feature_report`, expect the ID as the first buffer byte and return 5 bytes).
+- 이 펌웨어에서는 1200 baud 포트 열기나 `Fn+5`/`Fn+0` 3초로 언제든 부트로더에 들어갈 수
+  있습니다. 자세한 내용은 [RECOVERY.md](RECOVERY.md)(영어)에 있습니다.
+- 동글의 페어링 정보를 지우려면 동글 포트를 2400 baud로 엽니다.
+- 기존 펌웨어로 돌아가려면 제조사의 공식 펌웨어 파일을 같은 serial DFU 순서로 세 부품
+  모두에 설치합니다. 공식 파일은 이 저장소에 포함되어 있지 않습니다. 이 복구 방법은 이
+  프로젝트에서 아직 실제로 해 보지 않았습니다.
+- PCB의 패드를 함부로 쇼트하지 마세요.
 
-| Byte | Meaning |
+### 직접 빌드
+
+`python3 -B tools/build_release.py --layout ANSI --dongle`. 필요한 도구와 설계 설명은
+[DEVELOPMENT.md](DEVELOPMENT.md)에 있습니다. 같은 커밋은 같은 UF2 SHA-256을 만듭니다.
+
+---
+
+## English
+
+### What it is
+
+Unofficial Rust firmware for the NocFree & (ANSI) split keyboard.
+
+- Each half connects straight to the 2.4G dongle over BLE. Right-half input does not pass
+  through the left half.
+- The dongle merges both halves into one USB keyboard, so Shift and Cmd work across halves.
+- A half with a USB cable plugged in works as a wired USB keyboard.
+- Built on nRF52833, Embassy and nrf-softdevice S140 7.3.0.
+
+### Read this first
+
+- This is not vendor firmware. You install and use it at your own risk.
+- Tested on real hardware with one ANSI set on macOS only. There are no ISO, JIS or KR builds.
+- Not yet verified: battery life, long-run stability, range, battery percent calibration.
+- Read [RECOVERY.md](RECOVERY.md) and "Recovery" below before you install.
+
+### Differences from the stock firmware
+
+- No direct Bluetooth to the computer. Wireless goes through the dongle only. No profiles.
+- The backlight is always off.
+- Not included: NocFree Link remapping, the Caps hold layer, Fn combos across halves, OS mode
+  switching (`Fn+M`, `Fn+N`), `Fn+1/2/3` profiles, the `Fn+I` battery text.
+- With both halves on USB the computer sees two keyboards. macOS does not share Shift and Cmd
+  between keyboards, so you need Karabiner-Elements. Wireless (dongle) mode does not need it.
+- Battery percent is available only as an HID feature report. See
+  [DEVELOPMENT.md](DEVELOPMENT.md) for the format.
+
+### Download
+
+Get the files from [Releases](https://github.com/nonpapfif/nocfree-direct/releases). The same
+files are in the `firmware/` folder.
+
+| File | Part | Use |
+|---|---|---|
+| `NocFreeDirect_ANSI_Left.uf2` | left | copy to the UF2 drive |
+| `NocFreeDirect_ANSI_Right.uf2` | right | copy to the UF2 drive |
+| `NocFreeDirect_Dongle.uf2` | dongle | copy to the UF2 drive (not checked on the dongle; use DFU) |
+| `NocFreeDirect_ANSI_Left_DFU.zip` | left | serial DFU |
+| `NocFreeDirect_ANSI_Right_DFU.zip` | right | serial DFU |
+| `NocFreeDirect_Dongle_DFU.zip` | dongle | serial DFU |
+
+All three parts (left, right, dongle) must run this firmware.
+
+### Install (checked on macOS)
+
+Do one part at a time.
+
+1. Install `adafruit-nrfutil`: `python3 -m pip install adafruit-nrfutil==0.5.3.post16`
+2. Connect the part over USB and find its serial port. Compare `ls /dev/cu.usbmodem*` before and
+   after you plug it in. Do not touch the port of another part.
+3. Open the port at 1200 baud to enter the bootloader:
+   `stty -f /dev/cu.usbmodemXXXX 1200`
+4. Wait a few seconds, then send that part's DFU file. Starting at once can fail.
+
+   ```text
+   adafruit-nrfutil dfu serial --package NocFreeDirect_ANSI_Left_DFU.zip \
+     --port /dev/cu.usbmodemXXXX --baudrate 115200
+   ```
+
+5. Success is `Device programmed.` and the part coming back as `NocFree Direct Left` (`Right`,
+   `Dongle`).
+
+Once this firmware is installed, halves are easier to update. Hold `Fn+5` on the left or `Fn+0`
+on the right for 3 seconds and a `NocFree &` drive appears. Copy the matching UF2 to it:
+`cp -X NocFreeDirect_ANSI_Left.uf2 "/Volumes/NocFree &/"`. The drive then disappears and macOS
+warns that it was not ejected. That is expected.
+
+Windows and Linux use the same steps with different port names. They were not tested.
+
+### Pairing
+
+- A freshly installed half enters pairing mode by itself when USB is unplugged and connects to
+  the dongle. If it does not connect, pair it again as below.
+- To pair again, hold `Fn+Tab` on the left or `Fn+Backspace` on the right for 5 seconds.
+- While pairing, the left blue LED (right red LED) blinks briefly once a second. It stops after
+  120 seconds; a key press starts it again.
+
+### Keys
+
+| Key | Action |
 |---|---|
-| 0 | left percent 0-100, `0xFF` never received |
-| 1 | left flags: bit0 connected now, bit1 charging / USB powered |
-| 2 | right percent, same coding |
-| 3 | right flags |
+| `Fn+Esc` (left) | restart the left half |
+| `Fn+5` (left), `Fn+0` or `Fn+Delete` (right), 3 s | UF2 bootloader of that half |
+| `Fn+Tab` (left), `Fn+Backspace` (right), 5 s | pair that half again |
+| `Fn+F1..F12` | media, volume, brightness, browser keys |
+| Caps Lock | plain key (no hold function) |
 
-Dongle: a slot keeps the last percent after a disconnect with bit0 clear, bit1 is always 0.
-Half on USB: only its own slot is filled, with bit0 and bit1 set; the other slot is `0xFF`, 0.
-Charging means USB power is present, not that the cell is charging.
+Fn applies only to keys on the same half.
 
-Descriptor bytes (`usb_descriptor::VENDOR_REPORT_DESCRIPTOR`):
-`06 60 ff 09 62 a1 01 85 02 09 63 15 00 26 ff 00 75 08 95 04 b1 02 c0`.
-The percent curve is the upstream one (stock 2.31 V = 0 % to 3.30 V = 100 %); it has not been
-calibrated against a measured cell on this hardware.
+### Power
 
-## Build
+On battery, 10 minutes after the last key press a half drops the dongle link and waits. Any key
+reconnects it. On USB power nothing sleeps. Idle power draw has not been measured.
 
-```text
-rustup target add thumbv7em-none-eabihf
-rustup component add llvm-tools-preview
-python3 -m pip install adafruit-nrfutil==0.5.3.post16
-python3 -B tools/build_release.py --layout ANSI --dongle
-```
+### Recovery
 
-The builder formats, tests, runs Clippy, builds `left`, `right` and `dongle`, packs UF2s with
-`tools/nocfree_uf2.py`, and runs the Python contract tests. It writes:
+- With this firmware you can always enter the bootloader with the 1200-baud port open or by
+  holding `Fn+5` / `Fn+0` for 3 seconds. Details are in [RECOVERY.md](RECOVERY.md).
+- To clear the dongle's pairings, open the dongle port at 2400 baud.
+- To go back to stock, install the vendor's official firmware files on all three parts with the
+  same serial DFU steps. The official files are not in this repository. This restore path has
+  not been tried in this project yet.
+- Do not short PCB pads.
 
-- `firmware/NocFreeDirect_ANSI_Left.uf2`
-- `firmware/NocFreeDirect_ANSI_Right.uf2`
-- `firmware/NocFreeDirect_Dongle.uf2`
+### Build it yourself
 
-Binaries and serial DFU packages go to `target/release-artifacts`. Host tests alone:
-`cargo test --target aarch64-apple-darwin`.
+`python3 -B tools/build_release.py --layout ANSI --dongle`. Tools and design notes are in
+[DEVELOPMENT.md](DEVELOPMENT.md). The same commit gives the same UF2 SHA-256.
 
-On this Mac the toolchain is set up as:
+---
 
-```text
-export PATH="$PWD/.tools/venv/bin:/opt/homebrew/opt/rustup/bin:$PATH"
-export LIBCLANG_PATH=/Library/Developer/CommandLineTools/usr/lib
-```
-
-`.tools/venv` holds `adafruit-nrfutil`. Release builds are reproducible: the same commit gives the
-same UF2 SHA-256.
-
-## Flash (macOS)
-
-Only with the owner's approval, one part at a time. Find the part's CDC port by its USB serial
-(`ioreg -r -c IOUSBHostDevice -l -w0`), set it to 1200 baud to enter the serial DFU bootloader
-(`239a:002a`, same port name), then:
-
-```text
-.tools/venv/bin/adafruit-nrfutil dfu serial --package target/release-artifacts/<Part>_DFU.zip \
-  --port /dev/cu.usbmodemXXXX --baudrate 115200
-```
-
-Success needs `Device programmed.` and the part returning as `NocFree Direct Left/Right/Dongle`.
-Wait a few seconds after the bootloader port appears: starting `adafruit-nrfutil` at once failed
-with "Target is not in DFU mode", and one later run printed `Device programmed.` but left the half
-in the bootloader with a partial image.
-
-The bootloader also mounts a UF2 drive named `NocFree &`. Copying the part's UF2 onto it
-(`cp -X firmware/<name>.uf2 "/Volumes/NocFree &/"`) flashes it and resets into the firmware. The
-drive then vanishes, so macOS reports a disk that was not ejected; that is expected. The
-keyboard firmware itself has no storage interface.
-
-## Restore stock firmware
-
-Official V2.4.5 files (the version this set shipped with) are kept outside git in
-`.tools/factory/v2.4.5/`: UF2s, the vendor Mac recovery app archive, and its serial DFU packages
-in `app-zips/` (`left_ansi.zip`, `right_ansi.zip`, `dongle.zip`). Flash them with the same
-1200-baud touch and `adafruit-nrfutil dfu serial` command. Restore all three parts together.
-
-## Memory
-
-Flash origin and length in `memory.x`, the SoftDevice and bootloader ranges, and the storage
-area (`0x65000..0x6cfff`; bond slots use `0x69000` and `0x6a000`) are unchanged. SoftDevice link
-counts are per binary: halves use one peripheral link, the dongle uses two central links.
-All use RAM origin `0x20010000`. See [HANDOFF_en.md](HANDOFF_en.md) for the unverified RAM
-assumption.
-
-## Layouts
-
-ANSI is the only layout that is built and tested. See [LAYOUTS.md](LAYOUTS.md).
+Based on [jhkim0218/Nocfree-and-ZMK-rust](https://github.com/jhkim0218/Nocfree-and-ZMK-rust)
+(MIT). License: [MIT](LICENSE).
