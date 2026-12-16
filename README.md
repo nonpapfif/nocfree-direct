@@ -106,9 +106,15 @@ Fn은 같은 반쪽의 키에만 적용됩니다.
 
 ### 전원
 
-배터리로 쓸 때 마지막 키 입력 후 10분이 지나면 동글 연결을 끊고 대기합니다. 아무 키나
-누르면 다시 연결됩니다. USB 전원이 있으면 대기하지 않습니다. 대기 중 소모 전력은 아직
-측정하지 않았습니다.
+- 배터리로 쓸 때 마지막으로 새 키를 누른 뒤 10분이 지나면 그 반쪽은 동글 연결을 끊고
+  대기합니다. 누르고 있는 키나 키를 떼는 동작은 시간을 늘리지 않습니다.
+- 대기 중에도 전원은 켜져 있습니다. 키를 누르면 재부팅 없이 바로 다시 연결합니다.
+- 깨울 때 누른 키는 버리지 않습니다. 5초 안에 다시 연결되면 그 키와 이어서 누른 키를
+  순서대로 보냅니다. 5초가 넘으면 지금 누르고 있는 상태만 보냅니다.
+- 더 깊은 절전(System OFF)은 없습니다. 깨울 때 재부팅이 느려서 뺐습니다.
+- USB 전원이 있으면 대기하지 않습니다.
+- 대기 중 소모 전력과 다시 연결되는 시간은 아직 측정하지 않았습니다. 깨운 키가 항상
+  입력되는지도 아직 확인 중입니다.
 
 ### 복구
 
@@ -221,8 +227,15 @@ Fn applies only to keys on the same half.
 
 ### Power
 
-On battery, 10 minutes after the last key press a half drops the dongle link and waits. Any key
-reconnects it. On USB power nothing sleeps. Idle power draw has not been measured.
+- On battery, 10 minutes after the last new key press a half drops the dongle link and waits.
+  Held keys and key releases do not reset the timer.
+- The half stays powered while it waits. A key press reconnects it without a reboot.
+- The wake key is kept. If the link is back within 5 seconds, that key and the keys after it are
+  sent in order. After 5 seconds only the keys held at that moment are sent.
+- There is no deeper sleep (System OFF). It was removed because waking through a reboot was slow.
+- On USB power nothing sleeps.
+- Idle power draw and reconnect time have not been measured. Whether the wake key always
+  arrives is still being checked.
 
 ### Recovery
 

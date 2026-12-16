@@ -23,8 +23,17 @@ without explicit user approval, and do not open serial ports of connected device
 3. On battery each half drops its link after 10 idle minutes (System ON, key-interrupt wake,
    frames since the wake key replayed if the link returns within 5 s). There is no System OFF
    (removed on request: a reboot on wake was too slow). The link drop is seen on hardware;
-   the wake key was reported lost once (cause open); reconnect time and sleep current are not
-   measured.
+   the wake key was reported lost once on `35fbd5e` (2026-12-13, after a break of more than
+   10 minutes; which key is unknown). Reconnect time and sleep current are not measured.
+   Code reading (2026-12-16): the wake press is queued before advertising restarts and is lost
+   only when the link is not ready within `WAKE_REPLAY_MS` (5 s) of the wake. On `35fbd5e` the
+   link setup ran with slave latency 30, so the half could skip up to 30 connection events
+   (232 ms) before each encryption, discovery and CCCD exchange; that is the most likely way
+   past 5 s. `01a4a99` (flashed) disables latency until the dongle is ready. Not confirmed on
+   hardware. Unlikely: host display sleep and screensaver (both off in current settings).
+   Ruled out: dongle sequence state (a new receiver per link), and notifications before the
+   dongle handler (the half waits for the battery CCCD write plus 50 ms; the dongle starts its
+   handler right after that write).
 4. BLE frames carry no pointer data, so mouse keys work only on USB output.
 5. Advertising is staged (20 ms, 250 ms, 1 s). The dongle requests 7.5 ms, latency 30, 2 s timeout.
    The half disables slave latency from connection until both CCCD writes plus 50 ms.
