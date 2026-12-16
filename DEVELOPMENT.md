@@ -5,7 +5,8 @@ steps are in [README.md](README.md); recovery is in [RECOVERY.md](RECOVERY.md).
 
 ## Status
 
-- Project: active. Work branch `direct-dongle`, merged to `main` (renamed from `master` on 2026-12-16).
+- Project: active (current state in [STATUS.md](STATUS.md)). Work branch `direct-dongle`,
+  merged to `main` (renamed from `master` on 2026-12-16).
 - 2026-12-11: left, right and dongle flashed from commit `ed0da32` artifacts on one ANSI set
   (macOS). Verified by the user: wired typing on each half, wireless first-time pairing of both
   halves to the dongle, typing and cross-half Cmd/Shift through the dongle.
@@ -61,8 +62,7 @@ steps are in [README.md](README.md); recovery is in [RECOVERY.md](RECOVERY.md).
   typed was not checked separately. The `342ee62` artifacts (halves from `01a4a99`, dongle
   byte-identical since `859c261`) were rebuilt with the same SHA-256 and published as the
   `v0.1.0` pre-release.
-- Next task: one week of daily wireless use with the sleep/wake and range checks above; done when
-  no stuck key, no lost pairing and no missed right-half key is observed.
+- Current state and next task: [STATUS.md](STATUS.md).
 
 ## Design
 
