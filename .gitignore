@@ -9,3 +9,4 @@ __pycache__/
 **/mutants.out*/
 /firmware/experimental/*.bin
 /firmware/experimental/*_DFU.zip
+/STATUS.md
