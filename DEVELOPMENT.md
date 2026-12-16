@@ -5,7 +5,7 @@ steps are in [README.md](README.md); recovery is in [RECOVERY.md](RECOVERY.md).
 
 ## Status
 
-- Project: active. Work branch `direct-dongle`, merged to `master`.
+- Project: active. Work branch `direct-dongle`, merged to `main` (renamed from `master` on 2026-12-16).
 - 2026-12-11: left, right and dongle flashed from commit `ed0da32` artifacts on one ANSI set
   (macOS). Verified by the user: wired typing on each half, wireless first-time pairing of both
   halves to the dongle, typing and cross-half Cmd/Shift through the dongle.

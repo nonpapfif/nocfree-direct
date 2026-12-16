@@ -1,6 +1,6 @@
 # NocFree Direct handoff
 
-Branch `master` (`direct-dongle` merged). Treat the worktree, tests and artifact hashes as authority. Never flash
+Branch `main` (renamed from `master` on 2026-12-16; `direct-dongle` merged). Treat the worktree, tests and artifact hashes as authority. Never flash
 without explicit user approval, and do not open serial ports of connected devices.
 
 ## Architecture
