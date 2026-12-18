@@ -44,7 +44,8 @@ without explicit user approval, and do not open serial ports of connected device
    wake, a new link sends only the current state, so a tap made while disconnected is lost.
    A wake replay holds at most 64 frames (32 taps); older frames are dropped first.
 9. Bond writes erase the slot page and then write it. Power loss between the two loses that
-   bond, and the role needs pairing again.
+   bond, and the role needs pairing again. Since 2026-12-18 a disconnect writes only when the
+   GATT system attributes changed, so this happens on pairing, not on every link sleep.
 10. `embassy-nrf` feature `nfc-pins-as-gpio` and its default reset-pin setup write UICR at boot
     when the stored value differs, then reset. Values on this set were not read. Changing this
     needs a separate hardware check (repository rule 3).

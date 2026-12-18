@@ -62,6 +62,20 @@ steps are in [README.md](README.md); recovery is in [RECOVERY.md](RECOVERY.md).
   typed was not checked separately. The `342ee62` artifacts (halves from `01a4a99`, dongle
   byte-identical since `859c261`) were rebuilt with the same SHA-256 and published as the
   `v0.1.0` pre-release.
+- 2026-12-18: every BLE disconnect (each link sleep or drop) erased and rewrote the bond page,
+  even with unchanged content (flash wear, about 10k erase cycles per page). The bond store now
+  skips the save when the GATT system attributes did not change; a new bond or a real CCCD change
+  still saves. Built and host-tested, **not flashed**; all three UF2s change.
+  `NocFreeDirect_ANSI_Left.uf2`
+  `7088b4df57455941647c1b4b808c78246c0b64777b584f3ce2cf0c4f348aa5bb`,
+  `NocFreeDirect_ANSI_Right.uf2`
+  `991b30edf26025df8ed830f8ac3a59efb988183e69496d8a6d572a4374b61bb2`,
+  `NocFreeDirect_Dongle.uf2`
+  `e80d62a171e0bc49b0b042465cc9fe52fb68881b262a6f7829fd69367e4f05e4`. Physical checks after
+  flashing: each half reconnects and types after a link sleep (more than 10 idle minutes on
+  battery); after a link sleep, unplugging the dongle and plugging it back, both halves reconnect
+  without pairing; a fresh pairing (`Fn+Tab` / `Fn+Backspace` 5 s) survives a dongle replug.
+  Rollback: the `v0.1.0` UF2s (`git show 2a5391f:firmware/<name>.uf2`).
 - Current state and next task: local `STATUS.md` (not in Git).
 
 ## Design

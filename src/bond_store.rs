@@ -160,16 +160,20 @@ impl<const N: usize> SecurityHandler for SlotSecurity<N> {
     }
 
     fn save_sys_attrs(&self, connection: &Connection) {
-        let Some(mut peer) = self.store.peer(self.slot) else {
+        let Some(stored) = self.store.peer(self.slot) else {
             return;
         };
-        if !peer.peer_id.is_match(connection.peer_address()) {
+        if !stored.peer_id.is_match(connection.peer_address()) {
             return;
         }
+        let mut peer = stored;
         let Ok(length) = gatt_server::get_sys_attrs(connection, &mut peer.sys_attrs) else {
             return;
         };
         peer.sys_attr_len = length.min(SYS_ATTR_CAPACITY) as u8;
+        if peer.sys_attr_len == stored.sys_attr_len && peer.sys_attrs == stored.sys_attrs {
+            return;
+        }
         self.store.set_peer(self.slot, Some(peer));
         self.store.request_save(self.slot);
     }
