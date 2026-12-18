@@ -65,7 +65,8 @@ steps are in [README.md](README.md); recovery is in [RECOVERY.md](RECOVERY.md).
 - 2026-12-18: every BLE disconnect (each link sleep or drop) erased and rewrote the bond page,
   even with unchanged content (flash wear, about 10k erase cycles per page). The bond store now
   skips the save when the GATT system attributes did not change; a new bond or a real CCCD change
-  still saves. Built and host-tested, **not flashed**; all three UF2s change.
+  still saves. Built and host-tested; flashed the same day to left, right and dongle from `1edfd37`
+  (UF2 copy, each returned as its firmware on USB). All three UF2s change.
   `NocFreeDirect_ANSI_Left.uf2`
   `7088b4df57455941647c1b4b808c78246c0b64777b584f3ce2cf0c4f348aa5bb`,
   `NocFreeDirect_ANSI_Right.uf2`
