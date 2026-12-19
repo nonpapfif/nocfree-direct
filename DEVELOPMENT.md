@@ -77,6 +77,8 @@ steps are in [README.md](README.md); recovery is in [RECOVERY.md](RECOVERY.md).
   battery); after a link sleep, unplugging the dongle and plugging it back, both halves reconnect
   without pairing; a fresh pairing (`Fn+Tab` / `Fn+Backspace` 5 s) survives a dongle replug.
   Rollback: the `v0.1.0` UF2s (`git show 2a5391f:firmware/<name>.uf2`).
+- 2026-12-19: the owner reported that the `1edfd37` physical checks above and the wake-key check
+  (more than 11 idle minutes on battery, one letter typed exactly once) all pass.
 - Current state and next task: local `STATUS.md` (not in Git).
 
 ## Design

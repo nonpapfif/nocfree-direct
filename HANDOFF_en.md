@@ -29,8 +29,8 @@ without explicit user approval, and do not open serial ports of connected device
    only when the link is not ready within `WAKE_REPLAY_MS` (5 s) of the wake. On `35fbd5e` the
    link setup ran with slave latency 30, so the half could skip up to 30 connection events
    (232 ms) before each encryption, discovery and CCCD exchange; that is the most likely way
-   past 5 s. `01a4a99` (flashed) disables latency until the dongle is ready. Not confirmed on
-   hardware. Unlikely: host display sleep and screensaver (both off in current settings).
+   past 5 s. `01a4a99` disables latency until the dongle is ready. The owner
+   reported the wake-key check passing on `1edfd37` (2026-12-19). Unlikely: host display sleep and screensaver (both off in current settings).
    Ruled out: dongle sequence state (a new receiver per link), and notifications before the
    dongle handler (the half waits for the battery CCCD write plus 50 ms; the dongle starts its
    handler right after that write).
